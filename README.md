@@ -302,8 +302,30 @@ env0 step: 1/1050 … 1050/1050 → 结果落盘
    ```
    `env.global_configs.ROOT_DIR` 用 `abspath(__file__)`（**不解析软链**），所以会正确落到新 root。
 
-### 已知偏差（待修）
+### 步数口径（已修，2026-11-30）
 
-`max_steps` 只进结果记录，**没有真正截断回合**：RoboDojo 的实际 horizon 是环境 `step_lim`
-（本次 1050），而结果里 `max_steps` 仍写配置的 60。二者应当统一（要么按 `max_steps` 截断，
-要么把 `max_steps` 回填成 env 的 step_lim）。
+实际预算 = **`min(cfg.max_steps, env.step_lim)`**；触达预算时本集记 `terminated=timed_out`
+（算失败），批次继续。每集 `metrics` 里同时记录三个值：`max_steps_requested` /
+`env_step_lim` / `effective_max_steps`（旧仓的"步数三值"口径）。
+
+真机验证：`max_steps=30` + 环境 `step_lim=1050` →
+
+```
+本任务 step_lim = 1050
+步数预算 = 30（max_steps=30, env_step_lim=1050）
+env0 step: 1/1050 … 30/1050
+触及步数预算 30 → timed_out
+episode 结束：success=False termination=timed_out steps=30
+```
+
+### serve 模式在 py3.11 的可行性（已量化）
+
+`forge_tool==1.0.0` 用了 **14 处 PEP 695 `type X = ...`**（4 个文件）+ **1 处泛型函数
+`def _construct[T](...)`**（`wire/messages.py`）。`--ignore-requires-python` 能装进去，
+但 import 直接 `SyntaxError`。
+
+我实测过打补丁：把 14 个别名改成 `X = ...` 后，剩下的泛型函数仍需改写（`def f[T](...)`
+去参数化会牵动注解里的 `T`），**而且每次升级 forge 都要重打**。
+→ 结论：**不做补丁**。serve 走 py3.12 外壳（`bench_tool` 在 py3.12 进程、通过本地 IPC
+驱动 py3.11 的 Isaac 子进程），或向上游提 py3.11 兼容改法。
+数据面（`forge_msgs` + 握手）在 py3.11 已验证可用。

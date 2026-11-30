@@ -171,3 +171,48 @@ def test_extra_action_is_dropped_and_counted(workdir: Path):
     runner.on_action(_action([0.0] * 16))
     assert len(adapter.actions) == 2
     assert runner._dropped_actions == 1
+
+
+def test_step_budget_truncates_episode_as_timed_out(workdir: Path):
+    """``max_steps`` 是**上限**：触达即截断，本集记 timed_out 并算失败。
+
+    RoboDojo 的物理 horizon 是 env 的 step_lim（每任务不同），配置的 max_steps
+    只能往下压，不能往上顶。这里用 10 步完不成的策略 + max_steps=3 验证截断。
+    """
+    adapter = ScriptedAdapter(success=True, done_after=10)
+    runner, node, _ = make_runner(workdir, adapter=adapter, max_steps=3)
+    runner.start_next_episode()
+    runner.on_policy_status(_reset_done(runner._awaiting_reset))
+    assert runner._step_budget == 3  # 策略没实现 episode_step_limit → 用配置值
+
+    for _ in range(3):
+        runner.on_action(_action([0.0] * 16))
+
+    assert runner.finished is True
+    episode = runner.result.episodes[0]
+    assert episode.termination == "timed_out"
+    assert episode.success is False
+    assert episode.num_steps == 3
+    assert episode.metrics["effective_max_steps"] == 3
+    payload = runner.result.to_dict()
+    assert payload["timed_out_episodes"] == 1
+    assert payload["success_rate"] == 0.0
+
+
+def test_step_budget_prefers_smaller_env_limit(workdir: Path):
+    """环境 horizon 更小时，预算取 env.step_lim。"""
+
+    class LimitedAdapter(ScriptedAdapter):
+        def episode_step_limit(self) -> int:
+            return 2
+
+    adapter = LimitedAdapter(success=True, done_after=10)
+    runner, _, _ = make_runner(workdir, adapter=adapter, max_steps=50)
+    runner.start_next_episode()
+    runner.on_policy_status(_reset_done(runner._awaiting_reset))
+    assert runner._step_budget == 2
+
+    for _ in range(2):
+        runner.on_action(_action([0.0] * 16))
+    assert runner.result.episodes[0].termination == "timed_out"
+    assert runner.result.episodes[0].metrics["env_step_lim"] == 2

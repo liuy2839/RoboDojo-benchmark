@@ -50,6 +50,9 @@ class StubAdapter:
     def instruction_after_reset(self) -> str:
         return STUB_INSTRUCTION
 
+    def episode_step_limit(self) -> int:
+        return self.steps
+
     @property
     def snapshot(self) -> StaticSnapshot:
         return StaticSnapshot("arx_x5", self.cfg.action_type)

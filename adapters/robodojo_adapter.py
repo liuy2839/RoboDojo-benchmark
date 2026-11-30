@@ -235,6 +235,16 @@ class RoboDojoAdapter:
         except Exception:  # noqa: BLE001 - env 没建好时没有指令
             return None
 
+    def episode_step_limit(self) -> int:
+        """环境自己的 horizon（RoboDojo 每任务不同，如 build_tower=1050）。
+
+        **不要走 self.env**：这个钩子在 reset 之后调用，用已建的实例即可，
+        避免在没 reset 的路径上意外建 env。
+        """
+        if self._env is None:
+            return 0
+        return int(getattr(self._env, "episode_step_lim", 0) or 0)
+
     # ---------------------------------------------------------- 握手用的环境视图
     @property
     def accepted_action_spaces(self) -> tuple[str, ...]:

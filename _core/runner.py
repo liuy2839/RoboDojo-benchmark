@@ -84,6 +84,12 @@ class BenchmarkRunner:
         self._wait_started_at: float | None = None
         self._republishes = 0
 
+        # 步数预算：min(cfg.max_steps, env.step_lim)。config 是**上限**，
+        # 环境自己的 horizon 才是物理口径（RoboDojo 每任务不同，build_tower=1050）。
+        # 触达预算时本集记 timed_out（算失败），与 benchmark-plan 5.3 一致。
+        self._step_budget: int | None = None
+        self._env_step_lim: int | None = None
+
         # reset 回执
         self._awaiting_reset: str | None = None
         self._reset_deadline = 0.0
@@ -282,6 +288,7 @@ class BenchmarkRunner:
         episode["instruction"] = instruction or ""
 
         self._open_recorder()
+        self._step_budget = self._compute_step_budget()
         self._publish_obs(obs)
 
     def _task_description(self, task_id: int, obs: dict[str, Any]) -> str:
@@ -350,8 +357,19 @@ class BenchmarkRunner:
         if outcome.done:
             self._record_episode(outcome)
             self.advance()
-        else:
-            self._publish_obs(outcome.obs)
+            return
+
+        # 触达步数预算：本集记 timed_out（算失败），批次继续
+        if self._step_budget and self._steps >= self._step_budget:
+            self._log(
+                f"  触及步数预算 {self._step_budget}"
+                f"（env_step_lim={self._env_step_lim}）→ timed_out"
+            )
+            self._record_episode(outcome, termination="timed_out", success=False)
+            self.advance()
+            return
+
+        self._publish_obs(outcome.obs)
 
     @staticmethod
     def _is_chunk_end(effort: list[float], expected_dim: int) -> bool:
@@ -394,6 +412,27 @@ class BenchmarkRunner:
                 fatal=True,
             )
 
+    def _compute_step_budget(self) -> int:
+        """``min(cfg.max_steps, env.step_lim)``；env 拿不到就用配置值。
+
+        RoboDojo 的 horizon 是每任务的 ``step_lim``（build_tower=1050），配置的
+        ``max_steps`` 是"这次最多跑多少"的上限——两者取小才是实际预算。
+        """
+        cfg_max = max(int(self.cfg.max_steps), 1)
+        env_lim = 0
+        hook = getattr(self.adapter, "episode_step_limit", None)
+        if callable(hook):
+            try:
+                env_lim = int(hook() or 0)
+            except Exception as exc:  # noqa: BLE001 - 拿不到就用配置值
+                self._log(f"读取 env step_lim 失败，按 max_steps={cfg_max} 计：{exc}")
+        self._env_step_lim = env_lim or None
+        budget = min(cfg_max, env_lim) if env_lim and env_lim > 0 else cfg_max
+        self._log(
+            f"步数预算 = {budget}（max_steps={cfg_max}, env_step_lim={self._env_step_lim}）"
+        )
+        return budget
+
     # ------------------------------------------------------------ 录像
     def _open_recorder(self) -> None:
         """每回合一个目录（``<record_dir>/<episode_id>/``），每相机一个 mp4。"""
@@ -428,11 +467,25 @@ class BenchmarkRunner:
                 pass
 
     # ------------------------------------------------------------ 收尾
-    def _record_episode(self, outcome: Any) -> None:
+    def _record_episode(
+        self,
+        outcome: Any,
+        *,
+        termination: str | None = None,
+        success: bool | None = None,
+    ) -> None:
         if self._ep is None:
             return
-        success = bool(outcome.success)
+        success_flag = bool(outcome.success) if success is None else bool(success)
+        term = termination or ("success" if success_flag else "failed")
         videos = self._close_recorder(keep=True)
+        metrics = dict(outcome.metrics or {})
+        # 步数三值（旧仓口径）：配置上限 / 环境 horizon / 实际生效预算
+        metrics.setdefault("max_steps_requested", int(self.cfg.max_steps))
+        if self._env_step_lim:
+            metrics.setdefault("env_step_lim", int(self._env_step_lim))
+        if self._step_budget:
+            metrics.setdefault("effective_max_steps", int(self._step_budget))
         record = EpisodeRecord(
             episode_id=self._ep["episode_id"],
             suite=self.cfg.suite,
@@ -440,8 +493,8 @@ class BenchmarkRunner:
             init_state_id=self._ep["init_state_id"],
             run_index=self._ep["run_index"],
             task_description=self._ep.get("task_description", ""),
-            success=success,
-            termination="success" if success else "failed",
+            success=success_flag,
+            termination=term,
             num_steps=self._steps,
             return_value=float(outcome.reward or 0.0),
             episode_seed=self._ep["episode_seed"],
@@ -449,13 +502,13 @@ class BenchmarkRunner:
             if self._latencies
             else None,
             success_source="env.is_episode_end",
-            metrics=dict(outcome.metrics or {}),
+            metrics=metrics,
             videos=videos,
         )
         self.result.episodes.append(record)
         self._log(
-            f"  episode 结束：success={success} steps={self._steps} "
-            f"score={record.return_value:.4f} "
+            f"  episode 结束：success={success_flag} termination={term} "
+            f"steps={self._steps} score={record.return_value:.4f} "
             f"latency={record.mean_policy_latency_ms or 0.0:.1f}ms"
         )
         self._ep = None
@@ -506,6 +559,8 @@ class BenchmarkRunner:
             "chunk_end_sentinels": self._chunk_end_calls,
             "obs_republishes": self._republishes,
             "policy_id": self.cfg.policy_id,
+            # 步数口径：配置上限 vs 环境 horizon（每集的实际预算在 episodes[].metrics）
+            "max_steps_requested": int(self.cfg.max_steps),
         }
         if self.failure_summary:
             self.result.failure_summary = self.failure_summary
