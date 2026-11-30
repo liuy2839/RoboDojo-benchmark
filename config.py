@@ -40,6 +40,11 @@ class RoboDojoConfig(BaseBenchmarkConfig):
     publish_depth: bool = False          # depth/<cam>（Image 32FC1）
 
     # ---- 协议 / 稳健性 ----
+    # 握手模式：
+    #   required（默认）——评测端主动拉 describe，校验策略自报契约；对端无 describe 会超时失败
+    #   optional        ——不等 describe，只靠"首帧动作分量名"校验（对端是标准 policy 节点、
+    #                      例如 operator-lerobot-runner 时用这个）。此时拿不到 weight_id。
+    handshake_mode: str = "required"
     reset_ack_timeout_s: float = 5.0     # 等 policy_command_status(reset_scene done) 的兜底
     watchdog_s: float = 20.0             # 等 action 多久算"卡住"，触发重发（0=不重发）
     give_up_after_s: float = 900.0       # 累计等待上限 → 回合 failed（0=不限）
@@ -87,6 +92,11 @@ def load_config(path: str | Path) -> RoboDojoConfig:
     cfg.publish_depth = bool(data.get("publish_depth", cfg.publish_depth))
 
     cfg.reset_ack_timeout_s = float(data.get("reset_ack_timeout_s", cfg.reset_ack_timeout_s))
+    cfg.handshake_mode = str(data.get("handshake", cfg.handshake_mode)).strip().lower()
+    if cfg.handshake_mode not in ("required", "optional"):
+        raise ValueError(
+            f'handshake 必须是 "required" 或 "optional"，收到 {cfg.handshake_mode!r}'
+        )
     cfg.watchdog_s = float(data.get("watchdog_s", cfg.watchdog_s))
     cfg.give_up_after_s = float(data.get("give_up_after_s", cfg.give_up_after_s))
     cfg.max_republishes = int(data.get("max_republishes", cfg.max_republishes))

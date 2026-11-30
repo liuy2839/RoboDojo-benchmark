@@ -70,6 +70,25 @@ def test_negative_watchdog_rejected(workdir):
 
 
 # ---------------------------------------------------------------- 批次工具
+def test_handshake_mode_default_and_validation(workdir):
+    assert load_config(EXAMPLE).handshake_mode == "required"
+
+    ok = workdir / "opt.yaml"
+    ok.write_text("benchmark: robodojo\nsuite: t\nhandshake: optional\n", encoding="utf-8")
+    assert load_config(ok).handshake_mode == "optional"
+
+    bad = workdir / "bad.yaml"
+    bad.write_text("benchmark: robodojo\nsuite: t\nhandshake: maybe\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="handshake"):
+        load_config(bad)
+
+
+def test_additional_info_default():
+    """官方 env_cfg 组装要读它（robodojo_env._build_env_cfg）。"""
+    cfg = load_config(EXAMPLE)
+    assert cfg.additional_info == "forge"
+
+
 def test_parse_id_list_forms():
     assert parse_id_list(None, []) == []
     assert parse_id_list("all", []) == []

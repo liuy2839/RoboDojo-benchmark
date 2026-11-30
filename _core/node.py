@@ -44,9 +44,20 @@ def run_node(
     node = Node()
     handshake = HandshakeClient(node, cfg, log)
     runner = BenchmarkRunner(node, cfg, adapter, log=log)
-    runner.pre_episode_hook = lambda: handshake.validate_against(
-        adapter, level="回合启动（活推导）"
-    )
+
+    # handshake=optional 时不等 describe：对端是标准 policy 节点（没有 describe 能力，
+    # 例如 operator-lerobot-runner）。安全性由 runner.on_action 的**首帧动作分量名校验**兜底。
+    handshake_mode = str(getattr(cfg, "handshake_mode", "required")).lower()
+    need_handshake = handshake_mode == "required"
+    if need_handshake:
+        runner.pre_episode_hook = lambda: handshake.validate_against(
+            adapter, level="回合启动（活推导）"
+        )
+    else:
+        log(
+            "handshake=optional：不等 describe，改由首帧动作分量名校验"
+            "（拿不到 weight_id，结果里 policy 身份为 null）"
+        )
 
     log(
         f"benchmark={cfg.benchmark} suite={cfg.suite} tasks={cfg.task_ids} "
@@ -90,7 +101,11 @@ def run_node(
                         log(f"处理 {input_id} 失败：{type(exc).__name__}: {exc}")
 
             if not started:
-                if handshake.report is not None:
+                if not need_handshake:
+                    runner.policy_command("start")
+                    runner.advance()
+                    started = True
+                elif handshake.report is not None:
                     # 启动期快检：静态表，不建 Isaac
                     handshake.validate_against(adapter.snapshot, level="启动期快检")
                     runner.policy_command("start")

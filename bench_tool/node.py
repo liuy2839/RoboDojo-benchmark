@@ -103,7 +103,9 @@ class ServeToolLoop:
             handshake_report=self.handshake.report,
             limits=bench_limits(self.cfg),
         )
-        payload["node_ready"] = self.handshake.report is not None
+        payload["node_ready"] = (
+            str(getattr(self.cfg, "handshake_mode", "required")).lower() == "optional"
+        ) or (self.handshake.report is not None)
         payload["endpoint_id"] = BENCH_DESCRIPTOR.endpoint_id
         return payload
 
