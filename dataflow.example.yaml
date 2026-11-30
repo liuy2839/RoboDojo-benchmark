@@ -33,6 +33,9 @@ nodes:
       policy_command_status: rekep_policy/policy_command_status
     outputs:
       - proprio_state
+      - obs_meta               # ⚠️ 必须声明：dora 会丢弃"不在 outputs 里"的 send_output，
+                               #    漏了它看门狗重发/回合身份会静默失效（日志里是
+                               #    "Ignoring output `obs_meta` not in node's output list"）
       - image/head
       - image/left_wrist
       - image/right_wrist

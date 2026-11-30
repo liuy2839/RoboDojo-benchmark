@@ -214,3 +214,54 @@ Bundle 的 `profiles/<p>/dataflow.yaml`（`path` 换成 `${FORGE_RUNTIME_BIN}/<e
 | `_core/config.py`、`_core/result.py` | `benchmark-libero/_core/` 同名文件 | 搬 + 针对 RoboDojo 扩展（`chunk_end`、`videos`、`protocol`、`per_task`） |
 | `_core/runner.py`、`_core/session.py`、`_core/node.py` | `benchmark-libero/_core/` | 重写（RoboDojo 的 reset 回执/看门狗/指令时序） |
 | `handshake/*`、`adapters/robodojo_adapter.py`、`bench_tool/{endpoints,invocations,node,result_shape}.py`、`main.py`、`config.py` | 旧仓 `handshake.py` / `batch.py` / `episode_service.py` / `main.py` | 重写（协议层换代） |
+
+## 上机验证记录（2026-11-30，pro5000 / zy2d，8×RTX PRO 5000）
+
+### 环境事实（实测，不是推测）
+
+| 项 | 实测值 | 结论 |
+|---|---|---|
+| RoboDojo env | Python **3.11.18**、isaacsim 5.1.0.0、isaaclab 0.54.2、dora-rs 0.4.1、numpy 1.26.0、pyarrow 16.1.0 | ✅ 与 Isaac 5.1 兼容 |
+| `forge-msgs==1.2.0` | 纯 py wheel，装得上、`JointCommand/JointState/PolicyCommand/PolicyCommandStatus` 可导入 | ✅ |
+| `forge-tool==1.0.0` / `forge-policy==1.0.1` | PyPI 元数据 **`Requires-Python >=3.12`** | ❌ **py3.11 装不上** |
+| dora CLI | `0.4.1` + `dora-message 0.7.0` | ✅ 与框架基线一致 |
+
+→ **决策 #2 的答案：autorun（数据面 + 握手）在 py3.11 可用；`serve` 模式在这台机上不可用**
+（`bench_tool` 依赖 `forge_tool`）。退路就是当初列的 (c)/(d)：放弃 serve，或用 py3.12 外壳 + py3.11 子进程两段式。
+
+### 已验证（真机、真 dora）
+
+- 单测：**48 passed**（含需要 `forge_msgs` 的数据面路径：reset 回执→首帧→动作→记录→推进、
+  动作名错配、策略 error 上报、迟到动作丢弃）
+- 两节点 `dora run`（stub 环境 + 真 ReKep 策略）走通全链路：
+  `describe 拉取 → 契约 → start → reset_scene → 回执 → reset_episode → set_instruction → 首帧 → 20 步 → 结果落盘`
+- 结果 JSON 字段正确：`schema_version=benchmark_execution_result_v1`、
+  `primary_metric={name:success_rate,value:1.0}`、
+  `protocol={chunk_end_sentinels:20, dropped_actions:0, reset_ack_timeouts:0}`、
+  `episodes[0]={success:True,num_steps:20,mean_policy_latency_ms:50.6}`
+
+### 上机才发现并修掉的问题（本地单测覆盖不到）
+
+| # | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | 策略节点永远不出动作 | `process_event` 的 `if value is None: return` 写在 tick 分支**之前**；dora timer 的 tick **没有 payload** | tick 分支提到守卫之前 |
+| 2 | 活校验抛 `AttributeError: accepted_action_spaces` | runner 把 adapter 当 env_view，但该属性只在 `snapshot` 上 | 协议补 `accepted_action_spaces` / `state_dim`，两个 adapter 都实现 |
+| 3 | 校验失败后整批静默挂住 | `pre_episode_hook` 抛异常发生在"已 reset、未发首帧"，看门狗救不回来 | `_complete_reset` 捕获 → `fail_current(fatal=True)` |
+| 4 | `Ignoring output obs_meta not in node's output list` | dataflow 的 `outputs` 漏声明 `obs_meta` | 补上（本文件已改） |
+| 5 | 动作序号/看门狗计数不生效 | 同 #4 | 同 #4 |
+
+### 阻断项：Isaac 在这台机上起不来（与本仓代码无关）
+
+三种隔离（base python / bench venv / 干净 HOME）全部 **SIGSEGV（rc=139）**，py-spy 栈停在
+`AppLauncher._create_app → SimulationApp._start_app`。旁证：kangning 最后一次 RoboDojo 运行是
+**11-12，状态 `STOPPED — load check failed`**；同机另一位用户在跑的是 cp312 的 Isaac 环境。
+若要继续，需要先修 Isaac/驱动（`nvidia-smi` 报 580.126.20；Kit 日志里 Vulkan 段 `Driver Version: 0`）。
+
+### 无 Isaac 的冒烟工具（本仓新增）
+
+```bash
+# stub 环境节点（假 env，产生真实形状的观测），用于协议冒烟
+STUB_STEPS=20 python -u tools/autorun_stub.py --config <abs>/stub_bench.yaml
+```
+
+它会诚实报告"这不是评测"：分数恒为 1.0，用途是验 dora/握手/锁步/落盘。

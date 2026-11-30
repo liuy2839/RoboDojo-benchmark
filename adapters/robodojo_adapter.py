@@ -235,6 +235,19 @@ class RoboDojoAdapter:
         except Exception:  # noqa: BLE001 - env 没建好时没有指令
             return None
 
+    # ---------------------------------------------------------- 握手用的环境视图
+    @property
+    def accepted_action_spaces(self) -> tuple[str, ...]:
+        """握手校验要读：环境接受哪些动作空间。"""
+        return self._snapshot.accepted_action_spaces
+
+    @property
+    def state_dim(self) -> int:
+        """proprio 维度：env 未建用静态表，建好后用活推导。"""
+        if self._env is None:
+            return self._snapshot.state_dim
+        return len(self.state_joint_names())
+
     # ---------------------------------------------------------- 元信息 / 手感
     def state_joint_names(self) -> list[str]:
         return list(self.env.state_joint_names())

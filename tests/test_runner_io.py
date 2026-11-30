@@ -17,7 +17,7 @@ pytest.importorskip("dora")
 from forge_msgs import JointCommand, PolicyCommandStatus  # noqa: E402
 
 from _core.adapter import StepOutcome  # noqa: E402
-from _core.config import BaseBenchmarkConfig  # noqa: E402
+from config import RoboDojoConfig  # noqa: E402
 from _core.runner import BenchmarkRunner  # noqa: E402
 from tests.test_runner_pure import FakeAdapter, FakeNode  # noqa: E402
 
@@ -44,7 +44,7 @@ class ScriptedAdapter(FakeAdapter):
 
 
 def make_runner(workdir: Path, adapter=None, **cfg_overrides):
-    cfg = BaseBenchmarkConfig(
+    cfg = RoboDojoConfig(
         benchmark="robodojo",
         suite="demo",
         task_ids=[0],
@@ -123,10 +123,19 @@ def test_action_component_name_mismatch_fails_episode(workdir: Path):
     runner.start_next_episode()
     runner.on_policy_status(_reset_done(runner._awaiting_reset))
 
-    bad = JointCommand(name=["wrong"] * 16, mode="position", position=[0.0] * 16)
+    # name 必须唯一（forge_msgs schema 约束），所以用 16 个不同的假名
+    bad = JointCommand(
+        name=[f"wrong{i}" for i in range(16)],
+        mode="position",
+        position=[0.0] * 16,
+    )
     runner.on_action(bad.to_arrow())
     assert adapter.actions == []
     assert runner.result.episodes[-1].error_code == "invalid_action"
+    # 批次执行状态与成绩是两件事：动作级错误只让本集失败，批次按计划收尾。
+    # （与 benchmark-libero 一致：score=0 的批次 status 仍可能是 succeeded）
+    assert runner.result.status == "succeeded"
+    assert runner.result.to_dict()["success_rate"] == 0.0
 
 
 def test_policy_error_status_closes_batch(workdir: Path):
@@ -147,12 +156,18 @@ def test_policy_error_status_closes_batch(workdir: Path):
 
 
 def test_extra_action_is_dropped_and_counted(workdir: Path):
+    """回合已收尾（awaiting_action=False）时迟到的动作 → 丢弃并计数。"""
     runner, _, adapter = make_runner(workdir)
     runner.start_next_episode()
     runner.on_policy_status(_reset_done(runner._awaiting_reset))
+
+    # 本集 2 步就结束（done_after=2）→ 批次收尾，不再等动作
     runner.on_action(_action([0.0] * 16))
-    before = len(adapter.actions)
-    # 未发新观测时再来一个动作 → 丢弃
     runner.on_action(_action([0.0] * 16))
-    assert len(adapter.actions) == before
+    assert len(adapter.actions) == 2
+    assert runner.awaiting_action is False
+
+    # 收尾后再来一个动作：机械丢弃并计数，不报错
+    runner.on_action(_action([0.0] * 16))
+    assert len(adapter.actions) == 2
     assert runner._dropped_actions == 1

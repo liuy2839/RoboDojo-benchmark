@@ -259,7 +259,15 @@ class BenchmarkRunner:
         # 回合启动时的"活终检"（握手第二级）：env 已建，用真实动作分量名再校一次。
         # 由 node/serve 循环注入；_core 不知道握手的存在。
         if self.pre_episode_hook is not None:
-            self.pre_episode_hook()
+            try:
+                self.pre_episode_hook()
+            except Exception as exc:  # noqa: BLE001
+                # 钩子失败 = 策略已死级：必须收批，否则这一集会停在"已 reset 但没发首帧"
+                # 的半启动状态，看门狗也救不回来（awaiting_action 还是 False）。
+                self.fail_current(
+                    "handshake_live_mismatch", f"{type(exc).__name__}: {exc}", fatal=True
+                )
+                return
 
         episode["task_description"] = self._task_description(task_id, obs)
 

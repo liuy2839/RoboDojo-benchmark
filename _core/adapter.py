@@ -69,6 +69,21 @@ class BenchmarkAdapter(Protocol):
         """{dora 通道名: HWC uint8}。"""
         ...
 
+    # ---- 握手用的"环境视图"（validate 需要这三项）----
+    @property
+    def accepted_action_spaces(self) -> tuple[str, ...]:
+        """环境接受哪些动作空间（如 ``("joint", "ee")``）。"""
+        ...
+
+    @property
+    def state_dim(self) -> int:
+        """proprio 维度（arx_x5 = 28）。"""
+        ...
+
+    def action_component_names(self, action_space: str | None = None) -> list[str]:
+        """动作分量名。env 建好后必须是**活推导**（机器人换代零代码改动）。"""
+        ...
+
     # ---- 可选钩子（有默认实现）----
     def to_extras(self, obs: dict[str, Any]) -> dict[str, Any]:
         """额外观测通道（``scene_objects`` / ``camera_info`` / ``depth/*``）。
