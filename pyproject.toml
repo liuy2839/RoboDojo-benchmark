@@ -1,0 +1,38 @@
+[project]
+name = "forge-benchmark-robodojo"
+version = "0.1.0"
+description = "RoboDojo benchmark node for Forge / PhyAgentOS (Isaac Sim, ARX X5)"
+readme = "README.md"
+# ⚠️ 与参考实现（benchmark-libero）的**唯一刻意差异**：这里是 py3.10。
+#    RoboDojo 的 Isaac Sim 5.1 环境钉 py3.10，而 Forge 1.x 的参考节点是 py3.12。
+#    上机前必须先验证 py3.10 能装 forge-msgs / forge-tool（见 README「已知边界」）。
+#    若验证失败，退路是"py3.12 外壳（Tool 面）+ py3.10 子进程（Isaac）"两段式。
+requires-python = ">=3.10"
+license = "Apache-2.0"
+dependencies = [
+    # Forge 1.x 线（Dora 0.4 兼容），与 benchmark-libero / lerobot-runner 同代
+    "dora-rs==0.4.1",
+    "forge-msgs==1.2.0",
+    "forge-tool[dora]==1.0.0",
+    # Isaac Sim 5.1 钉 numpy 1.x：numpy>=2 会让 pyarrow 的 import 直接炸（上机实测）
+    "numpy>=1.24,<2.0",
+    "pyarrow>=14,<25",
+    "pyyaml>=6.0",
+    # 逐相机录像（adapters/episode_recorder.py）
+    "opencv-python",
+    # RoboDojo / Isaac Sim / XPolicyLab 由评测环境提供，不在依赖里声明
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.uv]
+package = false

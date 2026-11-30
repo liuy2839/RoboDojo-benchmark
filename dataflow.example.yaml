@@ -1,0 +1,88 @@
+# RoboDojo benchmark 节点 × ReKep 策略节点：两节点最小闭环
+#
+# 用法（开发自测，路径按部署机补齐）：
+#   EVAL_CONFIG=<abs>/config.yaml dora run dataflow.example.yaml
+#
+# ⚠️ 这是**节点仓库的 example**，不是生效的拓扑。真正跑起来的那份在 Skill
+#    Bundle 的 profiles/<profile>/dataflow.yaml 里（两个 path 换成
+#    ${FORGE_RUNTIME_BIN}/<entrypoint>）。
+#
+# 三个"必须显式写"的地方：
+#   1. policy_command 的 queue_size（episode 边界连发命令，默认深度会挤掉）
+#   2. policy_command_status 这条边（握手应答 + reset 回执 + 失败上报；
+#      不接 = 退回 LIBERO 那种"配错静默掉分"）
+#   3. 两个节点的 path 指向**不同的 python 环境**（Isaac Sim vs 策略环境）
+
+nodes:
+  - id: robodojo_eval
+    path: <ROBODOJO_ENV>/bin/python
+    args: -u main.py
+    env:
+      BENCHMARK_CONFIG: <ROBODOJO_BENCH_ROOT>/config.yaml
+      ROBODOJO_ROOT: <ROBODOJO_REPO>
+      PYTHONPATH: <ROBODOJO_REPO>/XPolicyLab
+      LD_LIBRARY_PATH: <ROBODOJO_ENV>/lib
+      OMNI_KIT_ACCEPT_EULA: "YES"
+      # isaaclab 的日志/缓存走 tempfile.gettempdir()；共享机上 /tmp/isaaclab
+      # 常被别的用户占用 → env 构造直接 PermissionError
+      TMPDIR: <HOME>/tmp
+      TEMP: <HOME>/tmp
+      TMP: <HOME>/tmp
+    inputs:
+      action: rekep_policy/action
+      policy_command_status: rekep_policy/policy_command_status
+    outputs:
+      - proprio_state
+      - image/head
+      - image/left_wrist
+      - image/right_wrist
+      - scene_objects          # 需要 config.yaml 的 publish_scene_objects: true
+      - policy_command
+      - benchmark_status
+      - benchmark_result
+
+  - id: rekep_policy
+    path: <POLICY_ENV>/bin/python
+    # 必须在 rekep-runner 仓库根目录下跑（或把该目录放进 PYTHONPATH）
+    args: -m inference.main --config <REKEP_ROOT>/config/inference/rekep.yaml
+    env:
+      PYTHONPATH: <REKEP_ROOT>
+      REKEP_PERCEPTION: scene_objects
+      REKEP_PLAN_SOURCE: template
+      REKEP_IK: x5
+      REKEP_X5_URDF: <ROBODOJO_REPO>/Assets/Robots/x5/X5A.urdf
+      REKEP_X5_EE_BODY: link6
+      REKEP_X5_BASE_POS: "[-0.3, -0.45, 0.765]"
+      REKEP_X5_BASE_QUAT_WXYZ: "[0.707, 0.0, 0.0, 0.707]"
+      REKEP_RESET_JOINT_POS: "[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]"
+      REKEP_BOUNDS_MIN: "[-0.8, -1.0, 0.2]"
+      REKEP_BOUNDS_MAX: "[0.8, 0.6, 1.4]"
+      REKEP_SUBGOAL_MAXFUN: "200"
+      REKEP_PATH_MAXFUN: "200"
+      REKEP_MINIMIZER_MAXITER: "50"
+      REKEP_TORCH_THREADS: "4"
+      CUDA_VISIBLE_DEVICES: ""
+    inputs:
+      tick: dora/timer/millis/20
+      policy_command:
+        source: robodojo_eval/policy_command
+        queue_size: 32
+      proprio_state: robodojo_eval/proprio_state
+      image/head: robodojo_eval/image/head
+      scene_objects: robodojo_eval/scene_objects
+    outputs:
+      - action
+      - policy_command_status
+
+# ---- serve 模式（可选）----
+# config.yaml 设 serve: true 后，上面这张图要再加一个 gateway 节点，
+# 并给两个节点补 tool_in/tool_out（归属 Skill Bundle 的 profile，不在本 example 里）：
+#
+#   - id: gateway
+#     path: ${FORGE_RUNTIME_BIN}/gateway
+#     args: --config gateway.yaml
+#     inputs:  { bench_tool_in: robodojo_eval/tool_out }
+#     outputs: [bench_tool_out, tool_response]
+#   - id: robodojo_eval
+#     inputs:  { tool_in: gateway/bench_tool_out }
+#     outputs: [..., tool_out]
