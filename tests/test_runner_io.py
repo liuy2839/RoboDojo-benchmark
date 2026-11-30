@@ -216,3 +216,54 @@ def test_step_budget_prefers_smaller_env_limit(workdir: Path):
         runner.on_action(_action([0.0] * 16))
     assert runner.result.episodes[0].termination == "timed_out"
     assert runner.result.episodes[0].metrics["env_step_lim"] == 2
+
+
+# ---------------------------------------------------------------- chunk 末口径
+def _run_steps(runner, adapter, n: int, *, sentinel: bool = False):
+    runner.start_next_episode()
+    runner.on_policy_status(_reset_done(runner._awaiting_reset))
+    for _ in range(n):
+        runner.on_action(_action([0.0] * 16, chunk_end=sentinel))
+    return [flag for _, flag in adapter.actions]
+
+
+def test_chunk_size_counts_when_policy_sends_no_sentinel(workdir: Path):
+    """第三方策略不发哨兵时，按 ``chunk_size`` 数（G05 那种 8 步/次的场景）。"""
+    adapter = ScriptedAdapter(success=True, done_after=99)
+    runner, _, _ = make_runner(workdir, adapter=adapter, max_steps=99, chunk_size=2)
+    flags = _run_steps(runner, adapter, 4)
+    assert flags == [False, True, False, True]
+    assert runner._chunk_end_from_config == 2
+    assert runner._chunk_end_from_policy == 0
+    runner.finish("succeeded")
+    protocol = runner.result.protocol
+    assert protocol["chunk_end_from_config"] == 2
+    assert protocol["chunk_size"] == 2
+
+
+def test_chunk_size_one_means_every_action(workdir: Path):
+    """``chunk_size: 1`` = 每帧制策略（等价 N=1 chunk），每个动作都补查。"""
+    adapter = ScriptedAdapter(success=True, done_after=99)
+    runner, _, _ = make_runner(workdir, adapter=adapter, max_steps=99, chunk_size=1)
+    flags = _run_steps(runner, adapter, 3)
+    assert flags == [True, True, True]
+    assert runner._chunk_end_from_config == 3
+
+
+def test_policy_sentinel_wins_over_chunk_size(workdir: Path):
+    """策略发的哨兵优先于配置计数，两者分别计数。"""
+    adapter = ScriptedAdapter(success=True, done_after=99)
+    runner, _, _ = make_runner(workdir, adapter=adapter, max_steps=99, chunk_size=3)
+    flags = _run_steps(runner, adapter, 3, sentinel=True)
+    assert flags == [True, True, True]
+    assert runner._chunk_end_from_policy == 3
+    assert runner._chunk_end_from_config == 0
+
+
+def test_chunk_size_zero_means_no_estimate(workdir: Path):
+    """``chunk_size: 0``（默认）= 只认策略哨兵；不发就一次都不补。"""
+    adapter = ScriptedAdapter(success=True, done_after=99)
+    runner, _, _ = make_runner(workdir, adapter=adapter, max_steps=99, chunk_size=0)
+    flags = _run_steps(runner, adapter, 4)
+    assert flags == [False, False, False, False]
+    assert runner._chunk_end_calls == 0

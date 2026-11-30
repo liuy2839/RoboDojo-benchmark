@@ -47,6 +47,14 @@ publish_camera_info: false        # 相机内/外参（JSON）
 publish_depth: false              # depth/<cam>（Image 32FC1）
 
 # ---- 协议 / 稳健性 ----
+# 握手：required（默认，拉 describe 校验契约）| optional（对端无 describe，靠首帧动作名校验）
+# handshake: required
+# chunk 末补查口径（RoboDojo 的 is_episode_end() 每 chunk 多查一次，直接影响分数）：
+#   策略在末动作的 effort 填 1.0（哨兵）时优先用哨兵；
+#   第三方 chunk 策略一般不发哨兵 → 用 chunk_size 按步数补（G05 常见 8；每帧制策略填 1）；
+#   0 = 不估算（只认哨兵，不发就少查 → 分数偏低）。
+chunk_size: 0
+
 reset_ack_timeout_s: 5.0          # 等 policy_command_status(reset_scene done) 的兜底
 watchdog_s: 20.0                  # 等 action 多久算卡住 → 重发（0 = 不重发）
 give_up_after_s: 900.0            # 累计等待上限 → 回合 failed（0 = 不限）

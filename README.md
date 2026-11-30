@@ -358,3 +358,18 @@ episode 结束：success=False termination=timed_out steps=120 score=0.0000 late
    （本次 `protocol.chunk_end_sentinels=0`）。RoboDojo 的 `is_episode_end()` 会因此少被
    调用一次 → 成绩系统性偏低。接 chunk 类权重时：要么在策略节点补哨兵
    （`JointCommand.effort` 末动作填 `1.0`），要么接受该偏差并在报告里注明。
+
+   **已解决（2026-11-30 21:34 实测）**：评测端新增 `chunk_size` 口径 ——
+   策略哨兵优先，其次按 `chunk_size` 数，两者分别计数进结果：
+
+   ```json
+   "protocol": {
+     "chunk_end_sentinels": 15,
+     "chunk_end_from_policy": 0,
+     "chunk_end_from_config": 15,
+     "chunk_size": 8
+   }
+   ```
+
+   同一个 G05 回合，修复前 `chunk_end_sentinels=0`，修复后 `=15`（120 步 / 8）。
+   这样第三方 chunk 策略不必改代码也能对上官方口径，且"补了几次、从哪来"都能查。

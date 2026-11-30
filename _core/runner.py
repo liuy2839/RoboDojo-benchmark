@@ -98,7 +98,13 @@ class BenchmarkRunner:
         self._dropped_actions = 0
         self._reset_timeouts = 0
         self._chunk_end_calls = 0
+        self._chunk_end_from_policy = 0
+        self._chunk_end_from_config = 0
         self._request_seq = 0
+
+        # chunk 末补查口径：策略哨兵优先，其次按配置的 chunk_size 数
+        self._chunk_size = max(int(getattr(cfg, "chunk_size", 0) or 0), 0)
+        self._actions_in_chunk = 0
 
         self.stop_requested = False
         self.stop_reason: str | None = None
@@ -232,6 +238,7 @@ class BenchmarkRunner:
         self._latencies = []
         self._obs_seq = 0
         self._republishes = 0
+        self._actions_in_chunk = 0
         self.awaiting_action = False
 
         self._log(
@@ -335,9 +342,15 @@ class BenchmarkRunner:
             self.fail_current("invalid_action", "动作含非有限值")
             return
 
-        chunk_end = self._is_chunk_end(list(command.effort), len(expected))
+        chunk_end, chunk_source = self._resolve_chunk_end(
+            list(command.effort), len(expected)
+        )
         if chunk_end:
             self._chunk_end_calls += 1
+            if chunk_source == "policy":
+                self._chunk_end_from_policy += 1
+            else:
+                self._chunk_end_from_config += 1
 
         if self._obs_sent_at is not None:
             self._latencies.append((self._now() - self._obs_sent_at) * 1000.0)
@@ -370,6 +383,19 @@ class BenchmarkRunner:
             return
 
         self._publish_obs(outcome.obs)
+
+    def _resolve_chunk_end(self, effort: list[float], expected_dim: int) -> tuple[bool, str]:
+        """判定本动作是否 chunk 末。**策略哨兵优先，其次按 ``chunk_size`` 数。**
+
+        返回 ``(是否 chunk 末, 来源)``，来源 ∈ {"policy", "config", ""}。
+        两个来源分开计数进结果，方便对齐成绩口径。
+        """
+        self._actions_in_chunk += 1
+        if self._is_chunk_end(effort, expected_dim):
+            return True, "policy"
+        if self._chunk_size > 0 and self._actions_in_chunk % self._chunk_size == 0:
+            return True, "config"
+        return False, ""
 
     @staticmethod
     def _is_chunk_end(effort: list[float], expected_dim: int) -> bool:
@@ -557,6 +583,9 @@ class BenchmarkRunner:
             "dropped_actions": self._dropped_actions,
             "reset_ack_timeouts": self._reset_timeouts,
             "chunk_end_sentinels": self._chunk_end_calls,
+            "chunk_end_from_policy": self._chunk_end_from_policy,
+            "chunk_end_from_config": self._chunk_end_from_config,
+            "chunk_size": self._chunk_size,
             "obs_republishes": self._republishes,
             "policy_id": self.cfg.policy_id,
             # 步数口径：配置上限 vs 环境 horizon（每集的实际预算在 episodes[].metrics）

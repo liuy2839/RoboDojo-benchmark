@@ -45,6 +45,12 @@ class RoboDojoConfig(BaseBenchmarkConfig):
     #   optional        ——不等 describe，只靠"首帧动作分量名"校验（对端是标准 policy 节点、
     #                      例如 operator-lerobot-runner 时用这个）。此时拿不到 weight_id。
     handshake_mode: str = "required"
+    # chunk 末补查口径（RoboDojo 的 is_episode_end() 每 chunk 多查一次，影响分数）：
+    #   >1  按配置数：每 N 个动作算一次 chunk 末（对不发哨兵的第三方 chunk 策略用）
+    #   1   每个动作都是 chunk 末（每帧制策略，等价 N=1 chunk）
+    #   0   不补（只认策略自己发的 effort 哨兵；不发就少查，分数偏低）
+    # 优先级：策略哨兵 > chunk_size。两者都记进结果的 protocol 字段，便于对分。
+    chunk_size: int = 0
     reset_ack_timeout_s: float = 5.0     # 等 policy_command_status(reset_scene done) 的兜底
     watchdog_s: float = 20.0             # 等 action 多久算"卡住"，触发重发（0=不重发）
     give_up_after_s: float = 900.0       # 累计等待上限 → 回合 failed（0=不限）
@@ -97,6 +103,9 @@ def load_config(path: str | Path) -> RoboDojoConfig:
         raise ValueError(
             f'handshake 必须是 "required" 或 "optional"，收到 {cfg.handshake_mode!r}'
         )
+    cfg.chunk_size = int(data.get("chunk_size", cfg.chunk_size))
+    if cfg.chunk_size < 0:
+        raise ValueError(f"chunk_size 必须 ≥ 0（0 = 只认策略哨兵），收到 {cfg.chunk_size}")
     cfg.watchdog_s = float(data.get("watchdog_s", cfg.watchdog_s))
     cfg.give_up_after_s = float(data.get("give_up_after_s", cfg.give_up_after_s))
     cfg.max_republishes = int(data.get("max_republishes", cfg.max_republishes))
