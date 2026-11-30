@@ -87,8 +87,17 @@ class StubAdapter:
 
     # ---- 观测 ----
     def to_state(self, obs) -> np.ndarray:
+        """28 维 proprio：末端位置 + **单位四元数**（全零四元数会让下游
+        `Found zero norm quaternions` —— 上机踩过）。"""
         del obs
-        return np.zeros(len(self._state_names), dtype=np.float64)
+        vec = np.zeros(len(self._state_names), dtype=np.float64)
+        idx = {name: i for i, name in enumerate(self._state_names)}
+        # left_ee_pose.0..2 = 位置；.3..6 = 四元数 xyzw（index 6 是 w）
+        for i, value in enumerate((0.35, -0.15, 0.80)):
+            vec[idx[f"left_ee_pose.{i}"]] = value
+        vec[idx["left_ee_pose.6"]] = 1.0
+        vec[idx["right_ee_pose.6"]] = 1.0
+        return vec
 
     def to_images(self, obs) -> dict[str, np.ndarray]:
         del obs

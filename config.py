@@ -18,6 +18,8 @@ class RoboDojoConfig(BaseBenchmarkConfig):
     env_cfg_type: str = "arx_x5"
     action_type: str = "joint"          # joint | ee；必须与策略侧一致
     device_id: int = 0                  # 进程内 cuda:N（外面用 CUDA_VISIBLE_DEVICES 选卡）
+    # 官方 env_cfg 组装要用的标签（robodojo_env._build_env_cfg 会读；旧仓默认 "forge"）
+    additional_info: str = "forge"
 
     # ---- 任务清单 ----
     # 空 = 单任务模式：suite 就是要跑的任务名（与旧仓"空清单按单任务处理"一致）。
@@ -63,6 +65,7 @@ def load_config(path: str | Path) -> RoboDojoConfig:
     if cfg.action_type not in ("joint", "ee"):
         raise ValueError(f'action_type 必须是 "joint" 或 "ee"，收到 {cfg.action_type!r}')
     cfg.device_id = int(data.get("device_id", cfg.device_id))
+    cfg.additional_info = str(data.get("additional_info", cfg.additional_info))
 
     tasks = data.get("tasks") or []
     if not isinstance(tasks, list):

@@ -265,3 +265,45 @@ STUB_STEPS=20 python -u tools/autorun_stub.py --config <abs>/stub_bench.yaml
 ```
 
 它会诚实报告"这不是评测"：分数恒为 1.0，用途是验 dora/握手/锁步/落盘。
+
+### 真回合已跑通（同一台机，2026-11-30 11:55）
+
+`arrange_largest_number` × layout 0，真 Isaac + 真 ReKep 策略：
+
+```
+Isaac Sim 已启动 (device=cuda:4, headless, cameras enabled)
+RoboDojo env 已创建 → describe → 契约 → reset_scene → 回执
+本任务 step_lim = 1050
+scene_objects: 9 个实例，样例 {'name': 'number_2_1', ...}
+[rekep] 规划完成 stages=2 ｜ snapshot objects: number_2_1, number_8_2, number_7_3, number_0_4
+env0 step: 1/1050 … 1050/1050 → 结果落盘
+```
+
+结果：`success_rate=0.0`、`num_steps=1050`、`termination=failed`、
+`protocol.chunk_end_sentinels=1050`（每个动作都带哨兵）、
+`mean_policy_latency_ms=17.9`。**分数低是策略能力问题**（模板规划 + 只驱动左臂），不是链路问题。
+
+### 两个部署坑（卡了很久，写下来）
+
+1. **`libEGL.so.1` 缺失会让 Isaac 在 `_start_app` 里 SIGSEGV（rc=139）**，报错信息完全指不到它。
+   这台机上该库只在某个 conda env 里：
+   `/data2/kangning/envs/robodojo_fastwam_20261022_v2_local/lib/libEGL.so.1`
+   → 加进 bench 节点的 `LD_LIBRARY_PATH` 后 Isaac 正常启动。
+   （同一目录对策略侧也是必需的：ReKep 参考实现的 `open3d` 依赖它。）
+2. **`ROBODOJO_ROOT` 必须可写**：官方链路会往 `<ROOT>/eval_result/...` 写原生结果。
+   若 root 是别人的只读 checkout，用**软链 farm** 造一个自己的 root：
+
+   ```bash
+   mkdir -p ~/rr/RoboDojo/eval_result
+   for e in /path/to/readonly/RoboDojo/*; do
+     [ "$(basename "$e")" = eval_result ] && continue
+     ln -sfn "$e" ~/rr/RoboDojo/$(basename "$e")
+   done
+   ```
+   `env.global_configs.ROOT_DIR` 用 `abspath(__file__)`（**不解析软链**），所以会正确落到新 root。
+
+### 已知偏差（待修）
+
+`max_steps` 只进结果记录，**没有真正截断回合**：RoboDojo 的实际 horizon 是环境 `step_lim`
+（本次 1050），而结果里 `max_steps` 仍写配置的 60。二者应当统一（要么按 `max_steps` 截断，
+要么把 `max_steps` 回填成 env 的 step_lim）。
