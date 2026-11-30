@@ -329,3 +329,32 @@ episode 结束：success=False termination=timed_out steps=30
 → 结论：**不做补丁**。serve 走 py3.12 外壳（`bench_tool` 在 py3.12 进程、通过本地 IPC
 驱动 py3.11 的 Isaac 子进程），或向上游提 py3.11 兼容改法。
 数据面（`forge_msgs` + 握手）在 py3.11 已验证可用。
+
+### 换一个策略节点、评测代码零改动（2026-11-30 14:53 实测）
+
+用 `operator-lerobot-runner` 作策略节点 + `lerobot/g05_robotwin20` 真权重（11 GB，
+RoboTwin 域，零样本跑 RoboDojo），`handshake: optional` 接上：
+
+```
+本任务 step_lim = 1050
+步数预算 = 120（max_steps=120, env_step_lim=1050）
+env0 step: 1/1050 … 120/1050
+episode 结束：success=False termination=timed_out steps=120 score=0.0000 latency=1148.0ms
+结果落盘：results/arrange_largest_number_20261130-145604.json
+```
+
+结果里 `action_type=joint`、`timed_out_episodes=1`、`mean_policy_latency_ms=1148`。
+**评测节点（`path`/`args`/代码）与前一个 ReKep 回合完全相同**，只有 dataflow 的 policy
+节点段和 `BENCHMARK_CONFIG` 变了 —— 这就是"换策略不改评测代码"。
+
+分数 0 是**域不匹配**的预期结果（RoboTwin 训练的 G05 跑 RoboDojo 任务）。
+
+暴露的两个跨仓契约问题：
+
+1. **`CUDA_VISIBLE_DEVICES` 与 `device_id` 双重索引**：设了 `CUDA_VISIBLE_DEVICES=4`
+   之后进程内只剩 1 张卡，`device_id` 必须是 `0`。否则 Isaac/PhysX 报
+   `cudaErrorInvalidDevice`（本次仍能跑，但物理上下文降级）。已在 `bench_joint.yaml` 修正。
+2. **chunk 末哨兵是策略侧的责任，`operator-lerobot-runner` 不发**
+   （本次 `protocol.chunk_end_sentinels=0`）。RoboDojo 的 `is_episode_end()` 会因此少被
+   调用一次 → 成绩系统性偏低。接 chunk 类权重时：要么在策略节点补哨兵
+   （`JointCommand.effort` 末动作填 `1.0`），要么接受该偏差并在报告里注明。
