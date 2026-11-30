@@ -1,0 +1,7 @@
+# 部署在 Linux 上：统一 LF，避免 CRLF 污染 diff 与 shell 脚本
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.mp4 binary
+*.tar.gz binary
