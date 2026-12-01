@@ -381,6 +381,27 @@ isaac_worker_python: /data1/liuyi/rr-envs/bench/bin/python   # py3.11 + isaacsim
  "success_rate", "result_file", "failure_summary"}
 ```
 
+### 真 gateway 联调（2026-12-01）：节点侧就绪，gateway 制品不全
+
+在真 dataflow（`gateway` + `bench`）里，serve 节点正常起来并宣告端点：
+
+```
+[robodojo_bench] 配置：... serve=True remote_isaac=True
+[robodojo_bench] serve 模式：benchmark=robodojo suite=arrange_largest_number
+                 1 个 task，endpoint benchmark.controller 等 tool_in
+```
+
+但机上的 `gateway-1.1.1-linux-x86_64.tar.gz` **只有 `gateway` 一个文件**（缺
+`forge_gateway/resources/static`），PyInstaller 解包后立刻失败：
+
+```
+gateway startup failed: Directory '/tmp/_MEI.../forge_gateway/resources/static'
+does not exist
+```
+
+→ 这是**制品打包缺陷**，不是节点问题。要跑通 HTTP 调用需要一个完整的 gateway
+包（或直接 `pip install forge_gateway` 用源码版）。
+
 ### 换一个策略节点、评测代码零改动（2026-11-30 14:53 实测）
 
 用 `operator-lerobot-runner` 作策略节点 + `lerobot/g05_robotwin20` 真权重（11 GB，
