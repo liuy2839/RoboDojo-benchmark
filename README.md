@@ -458,6 +458,37 @@ POST /tools/benchmark.controller/describe:invoke
 这就是"Agent 一句话启动评测"所需的最后一跳：**HTTP → gateway → dora 边 →
 `bench_tool` → 7 字段结果 → HTTP**。
 
+### 完整闭环已跑通（2026-12-01 18:46，三节点 + 真 Isaac + 真策略）
+
+`gateway` + `bench`(serve，`remote_isaac: true`) + `policy`(ReKep，真 IK)：
+
+```
+18:47:02 bench 已发出 describe → policy 已应答（action_type=ee actions=16 state=28）
+18:47:02 bench 收到策略契约：policy_id='default' extras=['scene_objects']
+POST /tools/benchmark.run:invoke → 202（invocation_id=gateway-212deea3…）
+phase: dispatching → running → completed（65s）
+GET  /invocations/{id}/result → 200
+{"run_id":"gateway-212deea3…","status":"succeeded","total_episodes":1,
+ "completed_episodes":1,"success_rate":0.0,"result_file":"…","failure_summary":null}
+```
+
+落盘结果（同一份 `benchmark_execution_result_v1`）：
+
+```
+status=succeeded  episodes=1  timed_out=1  success_rate=0.0  elapsed_s=62.3
+protocol: chunk_end_sentinels=20, chunk_end_from_policy=20, dropped_actions=0,
+          reset_ack_timeouts=0, obs_republishes=0, policy_id=default
+episode: num_steps=20, termination=timed_out, mean_policy_latency_ms=136.9
+```
+
+这条链路把三层同时证了：
+
+| 层 | 证据 |
+|---|---|
+| Tool 面 | HTTP 202/200、invocation 状态机 `dispatching→running→completed`、7 字段结果 |
+| 协议面 | 握手 `describe`→契约、`chunk_end_from_policy=20`（策略哨兵生效） |
+| 运行时面 | py3.12(bench_tool) + py3.11(Isaac 子进程) + py3.12(策略) 三进程共存，同一个 dora dataflow |
+
 ### 换一个策略节点、评测代码零改动（2026-11-30 14:53 实测）
 
 用 `operator-lerobot-runner` 作策略节点 + `lerobot/g05_robotwin20` 真权重（11 GB，
