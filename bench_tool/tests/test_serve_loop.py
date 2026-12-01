@@ -190,6 +190,17 @@ def test_plan_over_limit_rejected_without_side_effects(loop, node) -> None:
     assert loop._runner is None
 
 
+def test_suite_override_is_rejected(loop, node) -> None:
+    """run 时切 suite 必须被拒——env 是按节点配置构建并缓存的，静默接受会给出假结果。"""
+    _invoke(loop, OP_RUN, "inv-1", {"suite": "general_pickup", "task_ids": [0], "num_runs": 1})
+    last = _messages(node)[-1]
+    assert last.message_type == "tool.invoke.response"
+    assert "suite" in last.payload_json
+    assert "BENCH_INVALID_ARGUMENT" in last.payload_json or "outcome\":\"rejected" in last.payload_json.replace(" ", "")
+    loop.process_event(None)
+    assert loop._runner is None
+
+
 def test_shutdown_terminates_cleanly(loop, node) -> None:
     loop.process_event({"type": "INPUT", "id": "tick", "value": None})
     loop.shutdown()

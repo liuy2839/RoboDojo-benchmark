@@ -119,7 +119,14 @@ def normalize_plan(
         seed=int(data.get("seed", cfg.seed)),
     )
     if "suite" in data and data["suite"]:
-        new_cfg.suite = str(data["suite"])
+        requested = str(data["suite"])
+        # **不能**在 run 时切 suite：RoboDojo 的 env 在节点启动时按配置构建并缓存
+        # （adapter 也绑着那份 cfg）。静默接受会得到"结果说 A、实际跑 B"的假数据。
+        if requested != cfg.suite:
+            raise ValueError(
+                f"suite 不能在 run 时切换（节点当前 {cfg.suite!r}，请求 {requested!r}）。"
+                "换任务集要改 BENCHMARK_CONFIG 的 suite 并重启节点。"
+            )
     if new_cfg.num_runs < 1:
         raise ValueError(f"num_runs 必须 ≥1，收到 {new_cfg.num_runs}")
     if new_cfg.max_steps < 1:
