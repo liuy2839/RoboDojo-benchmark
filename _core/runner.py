@@ -101,6 +101,9 @@ class BenchmarkRunner:
         self._chunk_end_from_policy = 0
         self._chunk_end_from_config = 0
         self._request_seq = 0
+        # 末端轨迹（诊断用，进 episode.metrics）
+        self._ee_start: np.ndarray | None = None
+        self._ee_end: np.ndarray | None = None
 
         # chunk 末补查口径：策略哨兵优先，其次按配置的 chunk_size 数
         self._chunk_size = max(int(getattr(cfg, "chunk_size", 0) or 0), 0)
@@ -157,6 +160,17 @@ class BenchmarkRunner:
         return request_id
 
     # ------------------------------------------------------------ 观测
+    def _track_ee(self, state: np.ndarray, names: list[str]) -> None:
+        """记录首/末末端位置（诊断"机器人到底动没动"）。取 ``left_ee_pose.0..2``。"""
+        try:
+            idx = [names.index(f"left_ee_pose.{i}") for i in range(3)]
+        except ValueError:
+            return
+        pose = np.asarray(state, dtype=np.float64)[idx]
+        if self._ee_start is None:
+            self._ee_start = pose.copy()
+        self._ee_end = pose.copy()
+
     def _publish_obs(self, obs: dict[str, Any]) -> None:
         from forge_msgs import Image, JointState
 
@@ -166,6 +180,7 @@ class BenchmarkRunner:
         state = self.adapter.to_state(obs)
         if state is not None:
             names = self.adapter.state_joint_names()
+            self._track_ee(np.asarray(state, dtype=np.float64), list(names))
             self._send(
                 "proprio_state",
                 JointState.from_np(np.asarray(state, dtype=np.float64), list(names), "position").to_arrow(),
@@ -512,6 +527,12 @@ class BenchmarkRunner:
             metrics.setdefault("env_step_lim", int(self._env_step_lim))
         if self._step_budget:
             metrics.setdefault("effective_max_steps", int(self._step_budget))
+        # 末端位移：区分"策略没出动作"与"动作发了但机械臂没动/没到位"
+        if self._ee_start is not None and self._ee_end is not None:
+            delta = np.asarray(self._ee_end, dtype=float) - np.asarray(self._ee_start, dtype=float)
+            metrics.setdefault("ee_start", np.asarray(self._ee_start).tolist())
+            metrics.setdefault("ee_end", np.asarray(self._ee_end).tolist())
+            metrics.setdefault("ee_travel_m", float(np.linalg.norm(delta)))
         record = EpisodeRecord(
             episode_id=self._ep["episode_id"],
             suite=self.cfg.suite,
