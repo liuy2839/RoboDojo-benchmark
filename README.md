@@ -402,6 +402,62 @@ does not exist
 → 这是**制品打包缺陷**，不是节点问题。要跑通 HTTP 调用需要一个完整的 gateway
 包（或直接 `pip install forge_gateway` 用源码版）。
 
+**已解决（2026-12-01）**：gateway 源码在 `具身智能/forge_gateway-master.zip`
+（不是 `PhyAgentOS-core`——那里面只有文档、`ForgeToolClient` 和 `paos forge-node`
+命令；网关实现是独立仓 `adapter-forge-gateway`）。从源码跑通的全过程：
+
+```bash
+# 1) 单独 venv（网关要 forge-msgs 1.3.0，与 bench 环境的 1.2.0 隔离）
+uv venv --python 3.12 /path/rr-envs/gateway
+uv pip install --python /path/rr-envs/gateway/bin/python \
+  "forge-msgs==1.3.0" forge-common fastapi 'uvicorn[standard]' \
+  opencv-python-headless pillow pyyaml httpx 'dora-rs==0.4.1' click
+
+# 2) 用绝对路径的 main.py 所在目录做 PYTHONPATH（源码自带 forge_tool）
+cat > run_gateway.sh <<'SH'
+#!/bin/bash
+export PYTHONPATH=/path/forge_gateway_src/src${PYTHONPATH:+:$PYTHONPATH}
+exec /path/rr-envs/gateway/bin/python -m forge_gateway "$@"
+SH
+```
+
+**接线的关键**（踩了两个坑）：
+
+```yaml
+- id: gateway
+  inputs:
+    tick: dora/timer/millis/50
+    bench_tool_in: bench/tool_out        # 网关从端点收
+  outputs:
+    - tool_response                       # 给 dora caller 用
+    - bench_tool_out                      # ★ 网关往端点发（由 tools.providers 指定）
+- id: bench
+  inputs:
+    tool_in: gateway/bench_tool_out       # ★ 必须接这个边，不是 tool_response
+```
+
+1. 网关通过 `tools.providers`（`{endpoint_id, input_id, output_id}`）找端点，
+   **不是**靠 `endpoint.register` 自己找边；边名必须是 provider 里的 `output_id`。
+2. 换 gateway 实例时**旧进程会占着端口**，表现为新节点 `address already in use`
+   而 HTTP 仍打到旧实例（`/tools` 里 `available: false`）。先 `ss -ltnp | grep <port>`
+   清干净再起。
+
+实测（2 节点：gateway + serve 节点，`handshake: required` 且没有策略节点 →
+`node_ready: false`，符合语义）：
+
+```
+GET  /tools                                  → 200，两个 tool available=True
+POST /tools/benchmark.controller/describe:invoke
+                                             → 200，13.9ms
+{"ok":true,"data":{"response":{"outcome":"completed","status":"succeeded",
+ "result":{"outputs":{"benchmark":"robodojo","suite":"arrange_largest_number",
+ "tasks":[{"task_id":0,"num_init_states":1}],"action_spaces":["joint","ee"],
+ "action_type":"ee","state_dim":28,"cameras":[...]}}}}}
+```
+
+这就是"Agent 一句话启动评测"所需的最后一跳：**HTTP → gateway → dora 边 →
+`bench_tool` → 7 字段结果 → HTTP**。
+
 ### 换一个策略节点、评测代码零改动（2026-11-30 14:53 实测）
 
 用 `operator-lerobot-runner` 作策略节点 + `lerobot/g05_robotwin20` 真权重（11 GB，
