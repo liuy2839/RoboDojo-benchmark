@@ -45,6 +45,12 @@ class RoboDojoConfig(BaseBenchmarkConfig):
     #   optional        ——不等 describe，只靠"首帧动作分量名"校验（对端是标准 policy 节点、
     #                      例如 operator-lerobot-runner 时用这个）。此时拿不到 weight_id。
     handshake_mode: str = "required"
+    # ---- 远程 Isaac（serve 在 py3.12 跑、Isaac 在 py3.11 子进程跑）----
+    # forge_tool 1.0.0 用了 PEP 695 的 `type X = ...`，只有 py3.12 能 import；
+    # Isaac Sim 5.1 只有 py3.11 的 wheel。把进程边界放在 adapter 上解决。
+    # 打开后本进程不建 Isaac，改为拉起 isaac_worker_python 指的子进程。
+    remote_isaac: bool = False
+    isaac_worker_python: str = ""        # RoboDojo conda env 的 python（py3.11）
     # chunk 末补查口径（RoboDojo 的 is_episode_end() 每 chunk 多查一次，影响分数）：
     #   >1  按配置数：每 N 个动作算一次 chunk 末（对不发哨兵的第三方 chunk 策略用）
     #   1   每个动作都是 chunk 末（每帧制策略，等价 N=1 chunk）
@@ -106,6 +112,14 @@ def load_config(path: str | Path) -> RoboDojoConfig:
     cfg.chunk_size = int(data.get("chunk_size", cfg.chunk_size))
     if cfg.chunk_size < 0:
         raise ValueError(f"chunk_size 必须 ≥ 0（0 = 只认策略哨兵），收到 {cfg.chunk_size}")
+    cfg.remote_isaac = bool(data.get("remote_isaac", cfg.remote_isaac))
+    cfg.isaac_worker_python = str(
+        data.get("isaac_worker_python", cfg.isaac_worker_python) or ""
+    )
+    if cfg.remote_isaac and not cfg.isaac_worker_python:
+        raise ValueError(
+            "remote_isaac: true 时必须给 isaac_worker_python（RoboDojo env 的 python 绝对路径）"
+        )
     cfg.watchdog_s = float(data.get("watchdog_s", cfg.watchdog_s))
     cfg.give_up_after_s = float(data.get("give_up_after_s", cfg.give_up_after_s))
     cfg.max_republishes = int(data.get("max_republishes", cfg.max_republishes))

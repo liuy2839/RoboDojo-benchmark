@@ -59,6 +59,11 @@ reset_ack_timeout_s: 5.0          # 等 policy_command_status(reset_scene done) 
 watchdog_s: 20.0                  # 等 action 多久算卡住 → 重发（0 = 不重发）
 give_up_after_s: 900.0            # 累计等待上限 → 回合 failed（0 = 不限）
 max_republishes: 30               # 重发上限 → 回合 failed（0 = 不限）
+# ---- 远程 Isaac（serve 要 py3.12 的 forge_tool，Isaac 只有 py3.11 的 wheel）----
+# 打开后：本进程跑 py3.12（能装 forge_tool），Isaac 交给子进程。
+# 进程边界落在 adapter 上——runner / dora / 数据面都还在本进程，dataflow 不用改。
+# remote_isaac: true
+# isaac_worker_python: /path/to/RoboDojo-env/bin/python   # 必须是 py3.11 且带 isaacsim
 handshake_timeout_s: 900.0        # 等 describe 应答的上限（pi05 冷加载 7-8 分钟）
 
 # ---- 落盘 ----

@@ -164,9 +164,12 @@ class ServeToolLoop:
             result_tag=handle.invocation_id,  # 同一秒内两次 run 不互相覆盖
             close_adapter_on_finish=False,  # 生命周期长于单次 invocation
         )
-        self._runner.pre_episode_hook = lambda: self.handshake.validate_against(
-            self.adapter, level="回合启动（活推导）"
-        )
+        # 只有拿到策略契约时才做"回合启动"的活校验；handshake=optional
+        # （对端无 describe）时跳过——否则每个 episode 都会在开跑前失败。
+        if self.handshake.report is not None:
+            self._runner.pre_episode_hook = lambda: self.handshake.validate_against(
+                self.adapter, level="回合启动（活推导）"
+            )
         self._runner.policy_command("start")
         self._runner.advance()
 

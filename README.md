@@ -330,6 +330,57 @@ episode 结束：success=False termination=timed_out steps=30
 驱动 py3.11 的 Isaac 子进程），或向上游提 py3.11 兼容改法。
 数据面（`forge_msgs` + 握手）在 py3.11 已验证可用。
 
+### serve 的 py3.12 / py3.11 拆分（已实现，2026-12-01）
+
+**不拆 dora 节点**——把进程边界落在 **adapter** 上（它是唯一需要 Isaac 的部分）：
+
+```
+dora node「robodojo_eval」(py3.12, 装得了 forge_tool)
+├── bench_tool：Tool 协议 / 调用表 / 租约 / 7 字段结果
+├── _core.runner + 数据面（proprio_state / image / policy_command / action）
+└── RemoteAdapter ──Unix socket──▶ isaac_worker (py3.11, Isaac Sim + RoboDojoSession)
+```
+
+跨进程只有 adapter 的 7 个方法；观测在 worker 侧转好再回传（`_core/remote.py`：
+JSON 头 + 裸字节 blob，图像不走 base64）。**dataflow 与 runner 一行都不用改。**
+
+配置两个键：
+
+```yaml
+remote_isaac: true
+isaac_worker_python: /data1/liuyi/rr-envs/bench/bin/python   # py3.11 + isaacsim
+```
+
+实测（pro5000，真 Isaac）：
+
+```
+[ipc] 连接完成 44.5s          ← Isaac 冷启动
+[ipc] reset 63.2s            ← 3 路 480×640 图像 + 28 维状态 + 真任务指令 + step_lim=1050
+[ipc] step 0: 0.25s / step 1: 0.20s / step 2: 0.16s   ← IPC 开销很小
+[ipc] close 2.9s
+```
+
+两个坑记下来：
+
+- worker 的 `sys.path` 必须同时有 `ROBODOJO_ROOT` 和 `<ROOT>/XPolicyLab`——官方
+  `src/eval_client` 依赖 `XPolicyLab/client_server`，少了就 `ModuleNotFoundError: client_server`；
+- **`ee` 动作不能全零**：arx_x5 的位姿含四元数，全零会被官方 IK 拒
+  （`Found zero norm quaternions`）。测试/冒烟要用"保持当前位姿"的动作。
+
+### serve 层验收（真 forge_tool，10 项全绿）
+
+`bench_tool/tests/test_serve_loop.py` 用假 node + StubAdapter 驱动状态机，覆盖：
+注册 → registry 应答（ack 后 `lease.pending is None`）→ `describe` 返回能力快照 →
+`run` 被接受 → 跑完批次 → 7 字段结果 → 忙时拒绝（`FORGE_ENDPOINT_CAPACITY`）→
+超计划上限拒绝（`max_total_episodes`）→ 空闲动作丢弃 → 二次 run → 关闭。
+
+7 字段契约（`ToolResult.outputs`，下游 Agent 唯一看得见的东西）：
+
+```python
+{"run_id", "status", "total_episodes", "completed_episodes",
+ "success_rate", "result_file", "failure_summary"}
+```
+
 ### 换一个策略节点、评测代码零改动（2026-11-30 14:53 实测）
 
 用 `operator-lerobot-runner` 作策略节点 + `lerobot/g05_robotwin20` 真权重（11 GB，
