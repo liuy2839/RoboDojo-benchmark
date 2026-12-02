@@ -31,12 +31,14 @@ import numpy as np
 IK_PROBE_EVERY = 10
 # 前 N 步打印"命令位姿 vs 原始观测"（诊断末端不跟随）
 STATE_CMP_STEPS = 8
-# 末端位姿的自校准偏移：**默认关闭**。
-# 实测偏差不是恒定工具偏移（第 1 步 0、第 2 步 26 cm），而是手臂限速跟随的滞后，
-# 恒定补偿无意义；正确做法是执行器"到位再推进"。保留实现供以后需要时开启。
-EE_OFFSET_ENABLED = False
-EE_OFFSET_EMA = 0.35
-EE_OFFSET_LIMIT_M = 0.25      # 超过这个量级说明不是工具偏移，禁用补偿
+# 末端位姿的自校准偏移。
+# 偏差分两种：**大跳变是限速跟随的滞后**（第 2 步就 26 cm，不能学），
+# **收敛后的残差是稳定偏置**（多轮实测约 3.5 cm，[0.7,-2.3,2.2]）。
+# 所以只在大跳变之外（< EE_OFFSET_MAX_UPDATE_M）更新估计，把稳态残差补掉。
+EE_OFFSET_ENABLED = True
+EE_OFFSET_EMA = 0.2
+EE_OFFSET_MAX_UPDATE_M = 0.08   # 超过这个量级视为滞后，本次不更新
+EE_OFFSET_LIMIT_M = 0.25        # 估计值本身超过这个量级才彻底关闭
 
 
 # ---------------------------------------------------------------- specs
@@ -560,6 +562,9 @@ class RoboDojoEpisodeEnv:
         if float(np.linalg.norm(delta)) > EE_OFFSET_LIMIT_M:
             self._ee_offset_active = False
             self._log(f"[ee-offset] 偏移 {np.round(delta, 3).tolist()} 过大，关闭补偿")
+            return
+        if float(np.linalg.norm(delta)) > EE_OFFSET_MAX_UPDATE_M:
+            # 大跳变 = 跟随滞后，不是稳态偏置，本次不学
             return
         if not self._ee_offset_ready:
             self._ee_offset = delta
