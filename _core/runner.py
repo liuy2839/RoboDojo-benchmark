@@ -124,6 +124,8 @@ class BenchmarkRunner:
         # 物体位移（诊断物理抓取是否真的发生）
         self._objects_start: dict[str, list[float]] | None = None
         self._objects_end: dict[str, list[float]] | None = None
+        # 夹爪分量采样（判断闭合指令有没有真的发出来）
+        self._gripper_samples: list[float] = []
 
         # chunk 末补查口径：策略哨兵优先，其次按配置的 chunk_size 数
         self._chunk_size = max(int(getattr(cfg, "chunk_size", 0) or 0), 0)
@@ -302,6 +304,12 @@ class BenchmarkRunner:
         self._obs_seq = 0
         self._republishes = 0
         self._actions_in_chunk = 0
+        # 诊断量按集清零（多集批次里不能串）
+        self._ee_start = None
+        self._ee_end = None
+        self._objects_start = None
+        self._objects_end = None
+        self._gripper_samples = []
         self.awaiting_action = False
 
         self._log(
@@ -372,6 +380,18 @@ class BenchmarkRunner:
             return ""
 
     # ------------------------------------------------------------ 入站事件
+    def _track_gripper(self, names: list[str], positions: np.ndarray) -> None:
+        """记录夹爪分量（``*_ee_joint_state.*``）——判断夹爪到底闭没闭。
+
+        逐帧动作里夹爪是独立分量（ee 空间下每臂 1 维）。**必须分别记录**：
+        ``hold_uncontrolled`` 会把不控制的那条臂的夹爪保持在张开值（1.0），
+        取 ``max`` 会让"另一只手张着"掩盖"这只手闭了"。
+        """
+        idx = [i for i, name in enumerate(names) if "ee_joint_state" in name]
+        if not idx:
+            return
+        self._gripper_samples.append([float(positions[i]) for i in idx])
+
     def on_action(self, value: Any) -> None:
         """收到策略动作。异回合/多余动作机械丢弃并计数。"""
         from forge_msgs import JointCommand
@@ -404,6 +424,8 @@ class BenchmarkRunner:
         if not np.all(np.isfinite(positions)):
             self.fail_current("invalid_action", "动作含非有限值")
             return
+
+        self._track_gripper(expected, positions)
 
         chunk_end, chunk_source = self._resolve_chunk_end(
             list(command.effort), len(expected)
@@ -581,7 +603,19 @@ class BenchmarkRunner:
             metrics.setdefault("ee_start", np.asarray(self._ee_start).tolist())
             metrics.setdefault("ee_end", np.asarray(self._ee_end).tolist())
             metrics.setdefault("ee_travel_m", float(np.linalg.norm(delta)))
-        # 物体位移：命令回执说"抓到了"不算数，物体真的动了才算
+        # 夹爪：逐臂统计（闭合 = 值 < 0.5；RoboDojo 值越小越闭）
+        if self._gripper_samples:
+            samples = np.asarray(self._gripper_samples, dtype=float)  # (N, arms)
+            metrics.setdefault("gripper_min", float(samples.min()))
+            metrics.setdefault("gripper_max", float(samples.max()))
+            metrics.setdefault(
+                "gripper_any_closed_fraction", float(np.mean(samples.min(axis=1) < 0.5))
+            )
+            metrics.setdefault(
+                "gripper_all_closed_fraction", float(np.mean(samples.max(axis=1) < 0.5))
+            )
+            metrics.setdefault("gripper_final", [float(v) for v in samples[-1]])
+            metrics.setdefault("gripper_samples", int(samples.shape[0]))
         if self._objects_start and self._objects_end:
             travel = object_travel(self._objects_start, self._objects_end)
             if travel:
