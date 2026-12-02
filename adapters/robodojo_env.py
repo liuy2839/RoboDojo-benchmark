@@ -173,6 +173,7 @@ class RoboDojoEpisodeEnv:
         self._ik_status_counts: dict[str, int] = {}
         self._ik_status_logged = 0
         self._state_log_count = 0
+        self._ik_wrap_logged = 0
         self._current_layout_id: int | None = None
         self._episode_started = False
         self._last_obs: dict[str, Any] | None = None
@@ -306,7 +307,40 @@ class RoboDojoEpisodeEnv:
 
         self._env = create_eval_env(self._build_env_cfg(task_name), self._app)
         self._env_task_name = task_name
+        self._patch_ik_joint_wrap()
         return self._env
+
+    def _patch_ik_joint_wrap(self) -> None:
+        """把官方 IK 返回的关节角折算回 (-π, π] 并按限位截断。
+
+        实测官方 ``solve_ik`` 会返回 ``6.00`` / ``7.76`` rad 这类**未折算**的角
+        （相当于 -0.28 / 1.47 rad 绕了整圈）。官方 ``take_action_batch`` 会原样
+        下发给控制器，控制器限幅后得到完全不同的姿态 —— 手臂因此乱动、抓不到。
+        这里只在**我们的进程内**包一层，不改官方源码。
+        """
+        manager = getattr(self._env, "robot_manager", None)
+        if manager is None:
+            return
+        original = getattr(manager, "solve_ik", None)
+        if original is None or getattr(original, "_joint_wrapped", False):
+            return
+
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            result = original(*args, **kwargs)
+            if isinstance(result, dict) and result.get("joint_value") is not None:
+                joints = np.asarray(result["joint_value"], dtype=float)
+                wrapped_joints = (joints + np.pi) % (2.0 * np.pi) - np.pi
+                result["joint_value"] = wrapped_joints.astype(joints.dtype)
+                if self._ik_wrap_logged < 6:
+                    self._ik_wrap_logged += 1
+                    self._log(
+                        f"[ik-wrap] raw={np.round(joints, 2).tolist()} "
+                        f"wrapped={np.round(wrapped_joints, 2).tolist()}"
+                    )
+            return result
+
+        wrapped._joint_wrapped = True  # type: ignore[attr-defined]
+        manager.solve_ik = wrapped
 
     def reset_episode(self, task_name: str, layout_id: int) -> dict[str, Any]:
         """重置到指定布局，返回首帧观测。返回后可读 `episode_step_lim`。
