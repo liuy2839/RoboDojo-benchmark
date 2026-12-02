@@ -31,6 +31,11 @@ import numpy as np
 IK_PROBE_EVERY = 10
 # 前 N 步打印"命令位姿 vs 原始观测"（诊断末端不跟随）
 STATE_CMP_STEPS = 8
+# 末端位姿的自校准偏移：实测"命令 vs 实际"有约 8 cm 的恒定偏差（TCP/endlink）。
+# 每步用 EMA 更新估计，下发前先减掉 —— 让实际到达的位姿与策略意图一致。
+EE_OFFSET_ENABLED = True
+EE_OFFSET_EMA = 0.35
+EE_OFFSET_LIMIT_M = 0.25      # 超过这个量级说明不是工具偏移，禁用补偿
 
 
 # ---------------------------------------------------------------- specs
@@ -174,6 +179,10 @@ class RoboDojoEpisodeEnv:
         self._ik_status_logged = 0
         self._state_log_count = 0
         self._ik_wrap_logged = 0
+        # 末端位姿自校准偏移（见 EE_OFFSET_* 常量）
+        self._ee_offset = np.zeros(3, dtype=float)
+        self._ee_offset_ready = False
+        self._ee_offset_active = EE_OFFSET_ENABLED
         self._current_layout_id: int | None = None
         self._episode_started = False
         self._last_obs: dict[str, Any] | None = None
@@ -527,6 +536,37 @@ class RoboDojoEpisodeEnv:
         except Exception as exc:  # noqa: BLE001 - 诊断不能影响主流程
             self._log(f"[state-cmp] failed {type(exc).__name__}: {exc}")
 
+    def _apply_ee_offset(self, action_dict: dict[str, Any]) -> np.ndarray | None:
+        """下发前把自校准偏移减掉；返回**未补偿的**命令位置供更新使用。"""
+        pose = action_dict.get("left_ee_pose")
+        if pose is None:
+            return None
+        raw = np.asarray(pose, dtype=np.float32).reshape(-1).copy()
+        if not self._ee_offset_active:
+            return raw
+        adjusted = raw.copy()
+        adjusted[:3] = raw[:3] - self._ee_offset.astype(np.float32)
+        action_dict["left_ee_pose"] = adjusted
+        return raw
+
+    def _update_ee_offset(self, raw_cmd: np.ndarray | None, achieved: list[float] | None) -> None:
+        """用"未补偿命令 vs 实际到达"更新偏移估计（EMA）。"""
+        if raw_cmd is None or achieved is None or not self._ee_offset_active:
+            return
+        delta = np.asarray(achieved, dtype=float)[:3] - np.asarray(raw_cmd, dtype=float)[:3]
+        if not np.all(np.isfinite(delta)):
+            return
+        if float(np.linalg.norm(delta)) > EE_OFFSET_LIMIT_M:
+            self._ee_offset_active = False
+            self._log(f"[ee-offset] 偏移 {np.round(delta, 3).tolist()} 过大，关闭补偿")
+            return
+        if not self._ee_offset_ready:
+            self._ee_offset = delta
+            self._ee_offset_ready = True
+            self._log(f"[ee-offset] 初值 {np.round(delta, 4).tolist()}")
+        else:
+            self._ee_offset = (1.0 - EE_OFFSET_EMA) * self._ee_offset + EE_OFFSET_EMA * delta
+
     def step(self, action: np.ndarray, chunk_end: bool = False) -> StepOutcome:
         env = self._require_env()
         act = np.asarray(action, dtype=np.float32).reshape(-1)
@@ -535,6 +575,7 @@ class RoboDojoEpisodeEnv:
             raise ValueError(f"动作维度应为 {expected}，收到 {act.size}")
 
         action_dict = self.to_action_dict(act)
+        raw_cmd = self._apply_ee_offset(action_dict)
         self._probe_ik(action_dict)
         env.take_action(action_dict)
 
@@ -587,6 +628,7 @@ class RoboDojoEpisodeEnv:
                     ]
             except Exception:  # noqa: BLE001
                 ee_pose_now = None
+        self._update_ee_offset(raw_cmd, ee_pose_now)
         return StepOutcome(
             obs=self._last_obs or {},
             done=done,
@@ -598,6 +640,8 @@ class RoboDojoEpisodeEnv:
                 # 官方 _result.json 的 details 里也是 layout_id，可直接对齐
                 "layout_id": self._current_layout_id,
                 "ee_pose": ee_pose_now,
+                "ee_offset": [float(v) for v in self._ee_offset],
+                "ee_offset_active": bool(self._ee_offset_active),
             },
         )
 
