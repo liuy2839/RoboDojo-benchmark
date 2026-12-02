@@ -110,7 +110,40 @@ def main() -> int:
     print("\n[ik-env] === 之前实测失败的那个目标 ===", flush=True)
     probe(np.array([-0.363, -0.084, 0.786, -0.0, -0.0, 0.707, 0.707]), "logged-fail")
 
-    # 稳定性检验：同一个目标连续求 6 次。cuRobo 首次调用常因 CUDA graph 预热失败。
+    # env 侧偏移量：frame_bias / origin / 工具偏移 —— z 上飘的来源就在这里
+    print("\n[ik-env] === 求解器/机器人偏移量 ===", flush=True)
+    try:
+        planner = manager.ik_solver[robot.robot_name]
+        for name in ("frame_bias", "robot_origin_pose", "robot_name"):
+            value = getattr(planner, name, "<missing>")
+            if isinstance(value, np.ndarray):
+                value = np.round(value, 4).tolist()
+            print(f"  planner.{name} = {value}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  planner 读取失败: {type(exc).__name__}: {exc}", flush=True)
+    for name in ("robot_name", "arm_name", "ee_type", "gripper_move", "gripper_scale",
+                 "entity_origin_pose"):
+        value = getattr(robot, name, "<missing>")
+        if isinstance(value, np.ndarray):
+            value = np.round(value, 4).tolist()
+        print(f"  robot.{name} = {value}", flush=True)
+
+    # 补偿验证：把目标 z 按几种偏置下移，看观测能否跟上（这里只看 IK 是否 Success）
+    print("\n[ik-env] === z 补偿扫描（固定 x=-0.30,y=-0.35）===", flush=True)
+    for dz in (0.0, -0.05, -0.10, -0.15, -0.20):
+        pose = np.array([-0.30, -0.352, 0.922 + dz, 0.707, 0.0, 0.0, 0.707])
+        try:
+            result = manager.solve_ik(
+                target_pose=np.asarray(pose, dtype=np.float32), env_idx=0, robot=robot
+            )
+            status = str((result or {}).get("status"))
+            joints = np.asarray((result or {}).get("joint_value", []), dtype=float).reshape(-1)
+            joints_txt = np.round(joints, 2).tolist() if joints.size else None
+        except Exception as exc:  # noqa: BLE001
+            status, joints_txt = f"error:{type(exc).__name__}", None
+        print(f"  dz={dz:+.2f} z={0.922 + dz:.3f} status={status} joints={joints_txt}",
+              flush=True)
+
     print("\n[ik-env] === 同一目标连续 6 次（稳定性/预热）===", flush=True)
     fixed = np.array([-0.363, -0.084, 0.786, 0.707, 0.0, 0.0, 0.707])
     for i in range(6):
