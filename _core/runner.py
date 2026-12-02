@@ -37,6 +37,23 @@ from .result import BenchmarkResult, EpisodeRecord
 # chunk 末动作的 effort 整条填这个值。RoboDojo 的 is_episode_end() 有副作用，
 # 官方每个 chunk 在"末动作之后、下一帧观测之前"多查一次；哨兵让评测端补上。
 CHUNK_END_SENTINEL = 1.0
+# 判定"物体真的动过"的位移门限（米）：低于它只算抖动/接触
+OBJECT_MOVED_THRESHOLD_M = 0.02
+
+
+def object_travel(
+    start: dict[str, list[float]], end: dict[str, list[float]]
+) -> dict[str, float]:
+    """逐物体位移（米）；只算首末都出现过的物体。"""
+    travel: dict[str, float] = {}
+    for name, first in start.items():
+        last = end.get(name)
+        if last is None:
+            continue
+        travel[name] = float(
+            np.linalg.norm(np.asarray(last, dtype=float) - np.asarray(first, dtype=float))
+        )
+    return travel
 
 # 策略已死级错误：命中即收批，不再开下一集
 _FATAL_CODES = frozenset(
@@ -104,6 +121,9 @@ class BenchmarkRunner:
         # 末端轨迹（诊断用，进 episode.metrics）
         self._ee_start: np.ndarray | None = None
         self._ee_end: np.ndarray | None = None
+        # 物体位移（诊断物理抓取是否真的发生）
+        self._objects_start: dict[str, list[float]] | None = None
+        self._objects_end: dict[str, list[float]] | None = None
 
         # chunk 末补查口径：策略哨兵优先，其次按配置的 chunk_size 数
         self._chunk_size = max(int(getattr(cfg, "chunk_size", 0) or 0), 0)
@@ -171,6 +191,32 @@ class BenchmarkRunner:
             self._ee_start = pose.copy()
         self._ee_end = pose.copy()
 
+    def _track_objects(self, objects: Any) -> None:
+        """记录场景物体首/末位置：判断物理上是否真的被抓起（命令回执不算）。
+
+        ``scene_objects`` 每项形如 ``{"name": str, "position": [x, y, z], ...}``，
+        是世界系真值位姿——物体位移 > 几厘米就说明夹爪真的带起来了。
+        """
+        if not isinstance(objects, list) or not objects:
+            return
+        positions: dict[str, list[float]] = {}
+        for obj in objects:
+            if not isinstance(obj, dict):
+                continue
+            name = obj.get("name")
+            pos = obj.get("position")
+            if not name or not pos:
+                continue
+            try:
+                positions[str(name)] = [float(x) for x in list(pos)[:3]]
+            except (TypeError, ValueError):
+                continue
+        if not positions:
+            return
+        if self._objects_start is None:
+            self._objects_start = positions
+        self._objects_end = positions
+
     def _publish_obs(self, obs: dict[str, Any]) -> None:
         from forge_msgs import Image, JointState
 
@@ -194,7 +240,9 @@ class BenchmarkRunner:
 
         extras = getattr(self.adapter, "to_extras", None)
         if callable(extras):
-            for channel, payload in (extras(obs) or {}).items():
+            payloads = extras(obs) or {}
+            self._track_objects(payloads.get("scene_objects"))
+            for channel, payload in payloads.items():
                 if isinstance(payload, np.ndarray):
                     encoding = "32FC1" if payload.dtype == np.float32 else "16UC1"
                     self._send(channel, Image.from_numpy(payload, encoding).to_arrow())
@@ -533,6 +581,16 @@ class BenchmarkRunner:
             metrics.setdefault("ee_start", np.asarray(self._ee_start).tolist())
             metrics.setdefault("ee_end", np.asarray(self._ee_end).tolist())
             metrics.setdefault("ee_travel_m", float(np.linalg.norm(delta)))
+        # 物体位移：命令回执说"抓到了"不算数，物体真的动了才算
+        if self._objects_start and self._objects_end:
+            travel = object_travel(self._objects_start, self._objects_end)
+            if travel:
+                metrics.setdefault("object_travel_m", travel)
+                metrics.setdefault("max_object_travel_m", max(travel.values()))
+                metrics.setdefault(
+                    "objects_moved",
+                    sorted(name for name, dist in travel.items() if dist >= OBJECT_MOVED_THRESHOLD_M),
+                )
         record = EpisodeRecord(
             episode_id=self._ep["episode_id"],
             suite=self.cfg.suite,
