@@ -416,10 +416,13 @@ class BenchmarkRunner:
             idx = [names.index(f"left_ee_pose.{i}") for i in range(3)]
         except ValueError:
             return
-        state = self.adapter.to_state(outcome.obs)
-        if state is None:
+        # **不要用 adapter.to_state() 再按动作名索引**：动作名索引落在拍平状态向量
+        # 的前几位（关节角），指标会变成假的。环境侧已经把原始 left_ee_pose 放进
+        # metrics["ee_pose"]。
+        raw = (getattr(outcome, "metrics", None) or {}).get("ee_pose")
+        if raw is None:
             return
-        achieved = np.asarray(state, dtype=np.float64)[idx]
+        achieved = np.asarray(raw, dtype=np.float64)[:3]
         commanded = np.asarray(cmd, dtype=np.float64)[idx]
         previous = self._track_last_achieved
         self._track_last_achieved = achieved.copy()

@@ -574,6 +574,19 @@ class RoboDojoEpisodeEnv:
         if not done:
             self._last_obs = env.get_obs()
             self._log_state_compare(action_dict, self._last_obs)
+        # 把"原始观测的末端位姿"带给上层做跟踪比对。
+        # 上层拿不到 obs 的键序（远程时只有拍平的状态向量），用动作名去索引
+        # 会取到关节角，指标就变成假的 —— 所以在有 obs 的这一侧取好再传。
+        ee_pose_now = None
+        if not done:
+            try:
+                raw = (self._last_obs or {}).get("state", {}).get("left_ee_pose")
+                if raw is not None:
+                    ee_pose_now = [
+                        float(v) for v in np.asarray(raw).reshape(-1)[:7]
+                    ]
+            except Exception:  # noqa: BLE001
+                ee_pose_now = None
         return StepOutcome(
             obs=self._last_obs or {},
             done=done,
@@ -584,6 +597,7 @@ class RoboDojoEpisodeEnv:
                 "episode_end_calls": self._episode_end_calls,
                 # 官方 _result.json 的 details 里也是 layout_id，可直接对齐
                 "layout_id": self._current_layout_id,
+                "ee_pose": ee_pose_now,
             },
         )
 
