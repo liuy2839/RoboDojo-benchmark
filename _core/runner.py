@@ -37,6 +37,8 @@ from .result import BenchmarkResult, EpisodeRecord
 # chunk 末动作的 effort 整条填这个值。RoboDojo 的 is_episode_end() 有副作用，
 # 官方每个 chunk 在"末动作之后、下一帧观测之前"多查一次；哨兵让评测端补上。
 CHUNK_END_SENTINEL = 1.0
+# 动作-到位跟踪样本上限（每集）
+TRACK_SAMPLES = 30
 # 判定"物体真的动过"的位移门限（米）：低于它只算抖动/接触
 OBJECT_MOVED_THRESHOLD_M = 0.02
 
@@ -126,6 +128,9 @@ class BenchmarkRunner:
         self._objects_end: dict[str, list[float]] | None = None
         # 夹爪分量采样（判断闭合指令有没有真的发出来）
         self._gripper_samples: list[float] = []
+        # 动作跟踪样本（cmd vs achieved，判断 ee 动作语义）
+        self._track_pairs: list[dict[str, Any]] = []
+        self._track_last_achieved: np.ndarray | None = None
 
         # chunk 末补查口径：策略哨兵优先，其次按配置的 chunk_size 数
         self._chunk_size = max(int(getattr(cfg, "chunk_size", 0) or 0), 0)
@@ -392,6 +397,40 @@ class BenchmarkRunner:
             return
         self._gripper_samples.append([float(positions[i]) for i in idx])
 
+    def _track_action_tracking(
+        self, cmd: np.ndarray, names: list[str], outcome: Any
+    ) -> None:
+        """对比"下发的末端目标"与"下一步的实际末端"，判断环境怎么解释 ee 动作。
+
+        三种可能的语义，误差形态不同：
+
+        * 绝对（世界/基座系）：``achieved ≈ cmd``；
+        * 增量：``achieved ≈ achieved_prev + cmd``；
+        * 其它/不可达：都不接近，或误差随步数漂移。
+
+        只统计前 ``TRACK_SAMPLES`` 步，避免结果文件膨胀。
+        """
+        if len(self._track_pairs) >= TRACK_SAMPLES:
+            return
+        try:
+            idx = [names.index(f"left_ee_pose.{i}") for i in range(3)]
+        except ValueError:
+            return
+        state = self.adapter.to_state(outcome.obs)
+        if state is None:
+            return
+        achieved = np.asarray(state, dtype=np.float64)[idx]
+        commanded = np.asarray(cmd, dtype=np.float64)[idx]
+        previous = self._track_last_achieved
+        self._track_last_achieved = achieved.copy()
+        self._track_pairs.append(
+            {
+                "cmd": [round(float(v), 4) for v in commanded],
+                "achieved": [round(float(v), 4) for v in achieved],
+                "prev": [round(float(v), 4) for v in previous] if previous is not None else None,
+            }
+        )
+
     def on_action(self, value: Any) -> None:
         """收到策略动作。异回合/多余动作机械丢弃并计数。"""
         from forge_msgs import JointCommand
@@ -448,6 +487,7 @@ class BenchmarkRunner:
             return
 
         self._steps += 1
+        self._track_action_tracking(positions, expected, outcome)
 
         if outcome.next_instruction:
             self.policy_command("set_instruction", {"instruction": outcome.next_instruction})
@@ -603,7 +643,29 @@ class BenchmarkRunner:
             metrics.setdefault("ee_start", np.asarray(self._ee_start).tolist())
             metrics.setdefault("ee_end", np.asarray(self._ee_end).tolist())
             metrics.setdefault("ee_travel_m", float(np.linalg.norm(delta)))
-        # 夹爪：逐臂统计（闭合 = 值 < 0.5；RoboDojo 值越小越闭）
+        # 动作-到位跟踪：判断环境把 ee 动作当"绝对位姿"还是"增量"
+        if self._track_pairs:
+            cmd = np.asarray([p["cmd"] for p in self._track_pairs], dtype=float)
+            ach = np.asarray([p["achieved"] for p in self._track_pairs], dtype=float)
+            track: dict[str, Any] = {
+                "n": int(cmd.shape[0]),
+                "mean_abs_err": float(np.mean(np.linalg.norm(ach - cmd, axis=1))),
+                "mean_offset": [round(float(v), 4) for v in np.mean(ach - cmd, axis=0)],
+                "samples": self._track_pairs[:8],
+            }
+            with_prev = [p for p in self._track_pairs if p.get("prev") is not None]
+            if with_prev:
+                prev = np.asarray([p["prev"] for p in with_prev], dtype=float)
+                cmd2 = np.asarray([p["cmd"] for p in with_prev], dtype=float)
+                ach2 = np.asarray([p["achieved"] for p in with_prev], dtype=float)
+                delta = ach2 - prev
+                track["delta_vs_abs_err"] = float(
+                    np.mean(np.linalg.norm(delta - cmd2, axis=1))
+                )
+                track["delta_vs_delta_err"] = float(
+                    np.mean(np.linalg.norm(delta - (cmd2 - prev), axis=1))
+                )
+            metrics.setdefault("action_track", track)
         if self._gripper_samples:
             samples = np.asarray(self._gripper_samples, dtype=float)  # (N, arms)
             metrics.setdefault("gripper_min", float(samples.min()))

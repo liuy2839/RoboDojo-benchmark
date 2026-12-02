@@ -25,6 +25,11 @@ from typing import Any, Callable
 
 import numpy as np
 
+# 每 N 步做一次 IK 可解性探针（官方 IK ~10-50ms，别每步都调）。
+# 官方 eval_env 在 `ik_result["status"] != "Success"` 时静默不发指令，手臂于是
+# 不跟随；这个探针只在旁边问一次 IK，用 status 计数定性。
+IK_PROBE_EVERY = 10
+
 
 # ---------------------------------------------------------------- specs
 # 键名取自 XPolicyLab 的标准观测/动作格式（README 的 Standard Data Formats），
@@ -161,6 +166,10 @@ class RoboDojoEpisodeEnv:
         self._env_task_name: str | None = None
         self._chunk_end_extra_calls = 0
         self._episode_end_calls = 0
+        # IK 探针（诊断：官方 IK 失败会静默不发指令）
+        self._ik_probe_count = 0
+        self._ik_status_counts: dict[str, int] = {}
+        self._ik_status_logged = 0
         self._current_layout_id: int | None = None
         self._episode_started = False
         self._last_obs: dict[str, Any] | None = None
@@ -394,6 +403,71 @@ class RoboDojoEpisodeEnv:
             off += dim
         return out
 
+    def _probe_ik(self, action_dict: dict[str, Any]) -> None:
+        """诊断：每 N 步用官方 IK 验证目标位姿是否可解。
+
+        官方 ``eval_env.take_action_batch`` 在 ``ik_result["status"] != "Success"``
+        时**静默不发指令**——手臂于是不跟随，表现为"崩到零"或漂移。这里不改执行
+        路径，只在旁边问一次 IK，用 ``status`` 计数定性。
+        """
+        manager = getattr(self._env, "robot_manager", None)
+        if manager is None:
+            if self._ik_status_logged < 2:
+                self._ik_status_logged += 1
+                self._log(
+                    f"[ik-probe] env 上没有 robot_manager（env 类型={type(self._env).__name__}，"
+                    f"属性样例={[n for n in dir(self._env) if 'robot' in n.lower()][:5]}）"
+                )
+            return
+        self._ik_probe_count += 1
+        if self._ik_probe_count == 1:
+            self._log(
+                f"[ik-probe] 启动：robots="
+                f"{[getattr(r, 'arm_name', None) for r in (getattr(manager, 'robot_list', []) or [])][:4]}"
+            )
+        if self._ik_probe_count % IK_PROBE_EVERY != 1:
+            return
+        try:
+            # 按官方 eval_env 的规则找受力臂：name = arm_name.split("_")[0]，
+            # 再用 f"{name}_ee_pose" 去 action 里找键（不要假设 arm_name 以 left 开头）。
+            robot = None
+            target_key = None
+            for candidate in getattr(manager, "robot_list", []) or []:
+                if getattr(candidate, "type", None) != "target":
+                    continue
+                name = str(getattr(candidate, "arm_name", "")).split("_")[0]
+                key = f"{name}_ee_pose"
+                if key in action_dict:
+                    robot, target_key = candidate, key
+                    break
+            if robot is None or target_key is None:
+                self._ik_status_counts["no-robot"] = (
+                    self._ik_status_counts.get("no-robot", 0) + 1
+                )
+                if self._ik_status_logged < 3:
+                    self._ik_status_logged += 1
+                    self._log(
+                        f"[ik-probe] no target robot; robots="
+                        f"{[getattr(r, 'arm_name', None) for r in (getattr(manager, 'robot_list', []) or [])][:4]} "
+                        f"keys={sorted(action_dict)[:4]}"
+                    )
+                return
+            target_pose = np.asarray(action_dict[target_key], dtype=np.float32).reshape(-1)
+            result = manager.solve_ik(target_pose=target_pose, env_idx=0, robot=robot)
+            status = str((result or {}).get("status"))
+            self._ik_status_counts[status] = self._ik_status_counts.get(status, 0) + 1
+            if self._ik_status_logged < 6:
+                self._ik_status_logged += 1
+                self._log(
+                    f"[ik-probe] n={self._ik_probe_count} status={status} "
+                    f"target={[round(float(v), 3) for v in target_pose]}"
+                )
+        except Exception as exc:  # noqa: BLE001 - 诊断不能影响主流程
+            self._ik_status_counts["error"] = self._ik_status_counts.get("error", 0) + 1
+            if self._ik_status_logged < 6:
+                self._ik_status_logged += 1
+                self._log(f"[ik-probe] failed {type(exc).__name__}: {exc}")
+
     def step(self, action: np.ndarray, chunk_end: bool = False) -> StepOutcome:
         env = self._require_env()
         act = np.asarray(action, dtype=np.float32).reshape(-1)
@@ -401,7 +475,9 @@ class RoboDojoEpisodeEnv:
         if act.size != expected:
             raise ValueError(f"动作维度应为 {expected}，收到 {act.size}")
 
-        env.take_action(self.to_action_dict(act))
+        action_dict = self.to_action_dict(act)
+        self._probe_ik(action_dict)
+        env.take_action(action_dict)
 
         # 内层那一次（每个动作后必调，包括 chunk 最后一个）
         done = bool(env.is_episode_end())
