@@ -571,7 +571,10 @@ class RoboDojoEpisodeEnv:
             self._ee_offset_ready = True
             self._log(f"[ee-offset] 初值 {np.round(delta, 4).tolist()}")
         else:
-            self._ee_offset = (1.0 - EE_OFFSET_EMA) * self._ee_offset + EE_OFFSET_EMA * delta
+            # **积分式更新**：`offset += α·delta`。
+            # 用 `(1-α)·offset + α·delta` 会形成负反馈 —— 补偿一生效 delta→0，
+            # 估计值就衰减回 0，补偿自动失效（实测末尾 ee_offset ≈ 0）。
+            self._ee_offset = self._ee_offset + EE_OFFSET_EMA * delta
 
     def step(self, action: np.ndarray, chunk_end: bool = False) -> StepOutcome:
         env = self._require_env()
