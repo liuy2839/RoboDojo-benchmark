@@ -31,9 +31,10 @@ import numpy as np
 IK_PROBE_EVERY = 10
 # 前 N 步打印"命令位姿 vs 原始观测"（诊断末端不跟随）
 STATE_CMP_STEPS = 8
-# 末端位姿的自校准偏移：实测"命令 vs 实际"有约 8 cm 的恒定偏差（TCP/endlink）。
-# 每步用 EMA 更新估计，下发前先减掉 —— 让实际到达的位姿与策略意图一致。
-EE_OFFSET_ENABLED = True
+# 末端位姿的自校准偏移：**默认关闭**。
+# 实测偏差不是恒定工具偏移（第 1 步 0、第 2 步 26 cm），而是手臂限速跟随的滞后，
+# 恒定补偿无意义；正确做法是执行器"到位再推进"。保留实现供以后需要时开启。
+EE_OFFSET_ENABLED = False
 EE_OFFSET_EMA = 0.35
 EE_OFFSET_LIMIT_M = 0.25      # 超过这个量级说明不是工具偏移，禁用补偿
 
