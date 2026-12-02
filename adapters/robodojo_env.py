@@ -29,6 +29,8 @@ import numpy as np
 # 官方 eval_env 在 `ik_result["status"] != "Success"` 时静默不发指令，手臂于是
 # 不跟随；这个探针只在旁边问一次 IK，用 status 计数定性。
 IK_PROBE_EVERY = 10
+# 前 N 步打印"命令位姿 vs 原始观测"（诊断末端不跟随）
+STATE_CMP_STEPS = 8
 
 
 # ---------------------------------------------------------------- specs
@@ -170,6 +172,7 @@ class RoboDojoEpisodeEnv:
         self._ik_probe_count = 0
         self._ik_status_counts: dict[str, int] = {}
         self._ik_status_logged = 0
+        self._state_log_count = 0
         self._current_layout_id: int | None = None
         self._episode_started = False
         self._last_obs: dict[str, Any] | None = None
@@ -468,6 +471,28 @@ class RoboDojoEpisodeEnv:
                 self._ik_status_logged += 1
                 self._log(f"[ik-probe] failed {type(exc).__name__}: {exc}")
 
+    def _log_state_compare(self, action_dict: dict[str, Any], obs: dict[str, Any]) -> None:
+        """前 8 步打印"命令位姿 vs 原始观测 left_ee_pose"。
+
+        诊断末端不跟随：如果 obs 里的值与命令差 1 米级，说明问题在观测侧
+        （step 返回旧帧/被污染），而不是动作侧。
+        """
+        if self._state_log_count >= STATE_CMP_STEPS:
+            return
+        self._state_log_count += 1
+        try:
+            raw = (obs.get("state") or {}).get("left_ee_pose")
+            cmd = action_dict.get("left_ee_pose")
+            cmd_list = [round(float(v), 3) for v in np.asarray(cmd).reshape(-1)[:7]]
+            obs_list = (
+                [round(float(v), 3) for v in np.asarray(raw).reshape(-1)[:7]]
+                if raw is not None
+                else None
+            )
+            self._log(f"[state-cmp] n={self._state_log_count} cmd={cmd_list} obs={obs_list}")
+        except Exception as exc:  # noqa: BLE001 - 诊断不能影响主流程
+            self._log(f"[state-cmp] failed {type(exc).__name__}: {exc}")
+
     def step(self, action: np.ndarray, chunk_end: bool = False) -> StepOutcome:
         env = self._require_env()
         act = np.asarray(action, dtype=np.float32).reshape(-1)
@@ -514,6 +539,7 @@ class RoboDojoEpisodeEnv:
         # （末帧由 is_episode_end() 内部的 get_obs_batch(last_frame=True) 取。）
         if not done:
             self._last_obs = env.get_obs()
+            self._log_state_compare(action_dict, self._last_obs)
         return StepOutcome(
             obs=self._last_obs or {},
             done=done,
