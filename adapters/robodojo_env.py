@@ -39,6 +39,11 @@ EE_OFFSET_ENABLED = True
 EE_OFFSET_EMA = 0.2
 EE_OFFSET_MAX_UPDATE_M = 0.08   # 超过这个量级视为滞后，本次不更新
 EE_OFFSET_LIMIT_M = 0.25        # 估计值本身超过这个量级才彻底关闭
+EE_OFFSET_CLAMP_M = 0.05        # 估计值本身的硬上界（防止积分漂移）
+
+# 诊断探针开关：默认关闭。开启后每 10 步多一次 IK、每集前 8 步打状态对比，
+# 会拖慢执行并刷屏 —— 只应在排查问题时打开。
+BENCH_DEBUG = os.environ.get("BENCH_DEBUG", "").strip() in ("1", "true", "True")
 
 
 # ---------------------------------------------------------------- specs
@@ -343,7 +348,7 @@ class RoboDojoEpisodeEnv:
                 joints = np.asarray(result["joint_value"], dtype=float)
                 wrapped_joints = (joints + np.pi) % (2.0 * np.pi) - np.pi
                 result["joint_value"] = wrapped_joints.astype(joints.dtype)
-                if self._ik_wrap_logged < 6:
+                if BENCH_DEBUG and self._ik_wrap_logged < 6:
                     self._ik_wrap_logged += 1
                     self._log(
                         f"[ik-wrap] raw={np.round(joints, 2).tolist()} "
@@ -459,6 +464,8 @@ class RoboDojoEpisodeEnv:
         时**静默不发指令**——手臂于是不跟随，表现为"崩到零"或漂移。这里不改执行
         路径，只在旁边问一次 IK，用 ``status`` 计数定性。
         """
+        if not BENCH_DEBUG:
+            return
         manager = getattr(self._env, "robot_manager", None)
         if manager is None:
             if self._ik_status_logged < 2:
@@ -525,6 +532,9 @@ class RoboDojoEpisodeEnv:
         """
         if self._state_log_count >= STATE_CMP_STEPS:
             return
+        if not BENCH_DEBUG:
+            self._state_log_count = STATE_CMP_STEPS
+            return
         self._state_log_count += 1
         try:
             raw = (obs.get("state") or {}).get("left_ee_pose")
@@ -575,6 +585,10 @@ class RoboDojoEpisodeEnv:
             # 用 `(1-α)·offset + α·delta` 会形成负反馈 —— 补偿一生效 delta→0，
             # 估计值就衰减回 0，补偿自动失效（实测末尾 ee_offset ≈ 0）。
             self._ee_offset = self._ee_offset + EE_OFFSET_EMA * delta
+            # 积分项必须有上界，否则某阶段持续滞后会把估计值越推越远
+            self._ee_offset = np.clip(
+                self._ee_offset, -EE_OFFSET_CLAMP_M, EE_OFFSET_CLAMP_M
+            )
 
     def step(self, action: np.ndarray, chunk_end: bool = False) -> StepOutcome:
         env = self._require_env()
