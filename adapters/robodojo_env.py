@@ -569,12 +569,11 @@ class RoboDojoEpisodeEnv:
         delta = np.asarray(achieved, dtype=float)[:3] - np.asarray(raw_cmd, dtype=float)[:3]
         if not np.all(np.isfinite(delta)):
             return
-        if float(np.linalg.norm(delta)) > EE_OFFSET_LIMIT_M:
-            self._ee_offset_active = False
-            self._log(f"[ee-offset] 偏移 {np.round(delta, 3).tolist()} 过大，关闭补偿")
-            return
+        # 大跳变只跳过这一次更新，**不要永久禁用补偿**。
+        # 实测运输阶段一次滞后（>25 cm）就会把补偿永久关掉，之后整集跟踪
+        # 从 0.5 cm 掉到 10.9 cm —— 这是比"学错值"更严重的损失。
         if float(np.linalg.norm(delta)) > EE_OFFSET_MAX_UPDATE_M:
-            # 大跳变 = 跟随滞后，不是稳态偏置，本次不学
+            self._ee_offset_skipped = getattr(self, "_ee_offset_skipped", 0) + 1
             return
         if not self._ee_offset_ready:
             self._ee_offset = delta
