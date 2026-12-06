@@ -45,6 +45,58 @@ EE_OFFSET_CLAMP_M = 0.05        # 估计值本身的硬上界（防止积分漂�
 # 会拖慢执行并刷屏 —— 只应在排查问题时打开。
 BENCH_DEBUG = os.environ.get("BENCH_DEBUG", "").strip() in ("1", "true", "True")
 
+# 夹爪坐标系修正：官方 `solve_ik(trans="relative")` 会用 `robot.inv_delta_matrix`
+# 把 **TCP（夹爪）姿态** 转成 **endlink 姿态**，而 `take_action` 内部走的是
+# `trans="world"`（不做转换）。我们下发的抓取位姿是 TCP，于是夹爪整体偏一个
+# 固定角度 —— 表现为"位置到了、手指朝向不对、闭合夹空"。
+# 这里按同样语义补上这次旋转；可用 REKEP_GRIPPER_FRAME_FIX=0 关闭做 A/B。
+GRIPPER_FRAME_FIX = os.environ.get("REKEP_GRIPPER_FRAME_FIX", "1").strip() not in (
+    "0", "false", "False",
+)
+
+
+def _quat_wxyz_to_matrix(q: np.ndarray) -> np.ndarray:
+    q = np.asarray(q, dtype=float).reshape(4)
+    w, x, y, z = q / np.linalg.norm(q)
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+
+
+def _matrix_to_quat_wxyz(matrix: np.ndarray) -> np.ndarray:
+    m = np.asarray(matrix, dtype=float).reshape(3, 3)
+    trace = float(np.trace(m))
+    if trace > 0.0:
+        s = np.sqrt(trace + 1.0) * 2.0
+        w = 0.25 * s
+        x = (m[2, 1] - m[1, 2]) / s
+        y = (m[0, 2] - m[2, 0]) / s
+        z = (m[1, 0] - m[0, 1]) / s
+    elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
+        s = np.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2]) * 2.0
+        w = (m[2, 1] - m[1, 2]) / s
+        x = 0.25 * s
+        y = (m[0, 1] + m[1, 0]) / s
+        z = (m[0, 2] + m[2, 0]) / s
+    elif m[1, 1] > m[2, 2]:
+        s = np.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2]) * 2.0
+        w = (m[0, 2] - m[2, 0]) / s
+        x = (m[0, 1] + m[1, 0]) / s
+        y = 0.25 * s
+        z = (m[1, 2] + m[2, 1]) / s
+    else:
+        s = np.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1]) * 2.0
+        w = (m[1, 0] - m[0, 1]) / s
+        x = (m[0, 2] + m[2, 0]) / s
+        y = (m[1, 2] + m[2, 1]) / s
+        z = 0.25 * s
+    quat = np.array([w, x, y, z], dtype=float)
+    return quat / np.linalg.norm(quat)
+
 
 # ---------------------------------------------------------------- specs
 # 键名取自 XPolicyLab 的标准观测/动作格式（README 的 Standard Data Formats），
@@ -187,6 +239,7 @@ class RoboDojoEpisodeEnv:
         self._ik_status_logged = 0
         self._state_log_count = 0
         self._ik_wrap_logged = 0
+        self._gripper_frame_logged = 0
         # 末端位姿自校准偏移（见 EE_OFFSET_* 常量）
         self._ee_offset = np.zeros(3, dtype=float)
         self._ee_offset_ready = False
@@ -569,6 +622,13 @@ class RoboDojoEpisodeEnv:
         delta = np.asarray(achieved, dtype=float)[:3] - np.asarray(raw_cmd, dtype=float)[:3]
         if not np.all(np.isfinite(delta)):
             return
+        if BENCH_DEBUG and getattr(self, "_offset_debug_count", 0) < 8:
+            self._offset_debug_count = getattr(self, "_offset_debug_count", 0) + 1
+            self._log(
+                f"[ee-offset-dbg] n={self._offset_debug_count} "
+                f"delta={np.round(delta, 4).tolist()} |delta|={float(np.linalg.norm(delta)):.4f} "
+                f"ready={self._ee_offset_ready} est={np.round(self._ee_offset, 4).tolist()}"
+            )
         # 大跳变只跳过这一次更新，**不要永久禁用补偿**。
         # 实测运输阶段一次滞后（>25 cm）就会把补偿永久关掉，之后整集跟踪
         # 从 0.5 cm 掉到 10.9 cm —— 这是比"学错值"更严重的损失。
@@ -589,6 +649,50 @@ class RoboDojoEpisodeEnv:
                 self._ee_offset, -EE_OFFSET_CLAMP_M, EE_OFFSET_CLAMP_M
             )
 
+    def _apply_gripper_frame(self, action_dict: dict[str, Any]) -> None:
+        """TCP → endlink 姿态修正（与官方 ``solve_ik(trans="relative")`` 同语义）。
+
+        ``robot.inv_delta_matrix`` 描述夹爪安装相对 endlink 的固定旋转。官方只在
+        ``trans="relative"`` 时应用，而 ``take_action`` 走的是 ``"world"`` —— 所以
+        我们下发的 TCP 姿态必须自己补上这次旋转，否则夹爪整体偏一个角度。
+        """
+        if not GRIPPER_FRAME_FIX:
+            return
+        pose = action_dict.get("left_ee_pose")
+        manager = getattr(self._env, "robot_manager", None)
+        if pose is None or manager is None:
+            return
+        try:
+            robot = None
+            for candidate in getattr(manager, "robot_list", []) or []:
+                if getattr(candidate, "type", None) != "target":
+                    continue
+                name = str(getattr(candidate, "arm_name", "")).split("_")[0]
+                if f"{name}_ee_pose" in action_dict:
+                    robot = candidate
+                    break
+            if robot is None:
+                return
+            inv_delta = np.asarray(getattr(robot, "inv_delta_matrix", np.eye(3)), dtype=float)
+            if inv_delta.shape != (3, 3) or np.allclose(inv_delta, np.eye(3)):
+                return
+            arr = np.asarray(pose, dtype=np.float32).reshape(-1).copy()
+            quat = np.asarray(arr[3:7], dtype=float)
+            if not np.all(np.isfinite(quat)) or float(np.linalg.norm(quat)) < 1e-6:
+                return
+            rotated = _quat_wxyz_to_matrix(quat) @ inv_delta
+            arr[3:7] = _matrix_to_quat_wxyz(rotated).astype(np.float32)
+            action_dict["left_ee_pose"] = arr
+            if BENCH_DEBUG and self._gripper_frame_logged < 4:
+                self._gripper_frame_logged += 1
+                self._log(
+                    f"[gripper-frame] inv_delta={np.round(inv_delta, 3).tolist()} "
+                    f"q_in={np.round(quat, 3).tolist()} q_out={np.round(arr[3:7], 3).tolist()}"
+                )
+        except Exception as exc:  # noqa: BLE001 - 坐标系修正失败不该打死整集
+            if BENCH_DEBUG:
+                self._log(f"[gripper-frame] failed {type(exc).__name__}: {exc}")
+
     def step(self, action: np.ndarray, chunk_end: bool = False) -> StepOutcome:
         env = self._require_env()
         act = np.asarray(action, dtype=np.float32).reshape(-1)
@@ -598,6 +702,7 @@ class RoboDojoEpisodeEnv:
 
         action_dict = self.to_action_dict(act)
         raw_cmd = self._apply_ee_offset(action_dict)
+        self._apply_gripper_frame(action_dict)
         self._probe_ik(action_dict)
         env.take_action(action_dict)
 
