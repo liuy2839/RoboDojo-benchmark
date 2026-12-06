@@ -31,6 +31,9 @@ import numpy as np
 IK_PROBE_EVERY = 10
 # 前 N 步打印"命令位姿 vs 原始观测"（诊断末端不跟随）
 STATE_CMP_STEPS = 8
+# 调试时逐步记录末端轨迹：每 STATE_CMP_EVERY 步一条（只在前 STATE_CMP_MAX 步内）
+STATE_CMP_EVERY = 10
+STATE_CMP_MAX = 300
 # 末端位姿的自校准偏移。
 # 偏差分两种：**大跳变是限速跟随的滞后**（第 2 步就 26 cm，不能学），
 # **收敛后的残差是稳定偏置**（多轮实测约 3.5 cm，[0.7,-2.3,2.2]）。
@@ -238,6 +241,7 @@ class RoboDojoEpisodeEnv:
         self._ik_status_counts: dict[str, int] = {}
         self._ik_status_logged = 0
         self._state_log_count = 0
+        self._state_cmp_total = 0
         self._ik_wrap_logged = 0
         self._gripper_frame_logged = 0
         # 末端位姿自校准偏移（见 EE_OFFSET_* 常量）
@@ -583,10 +587,13 @@ class RoboDojoEpisodeEnv:
         诊断末端不跟随：如果 obs 里的值与命令差 1 米级，说明问题在观测侧
         （step 返回旧帧/被污染），而不是动作侧。
         """
-        if self._state_log_count >= STATE_CMP_STEPS:
-            return
         if not BENCH_DEBUG:
-            self._state_log_count = STATE_CMP_STEPS
+            self._state_log_count = max(self._state_log_count, STATE_CMP_STEPS)
+            return
+        if self._state_cmp_total >= STATE_CMP_MAX:
+            return
+        self._state_cmp_total += 1
+        if self._state_cmp_total % STATE_CMP_EVERY != 0 and self._state_cmp_total > STATE_CMP_STEPS:
             return
         self._state_log_count += 1
         try:
