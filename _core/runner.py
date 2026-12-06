@@ -719,6 +719,16 @@ class BenchmarkRunner:
                         and travel[name] >= OBJECT_MOVED_THRESHOLD_M
                     ),
                 )
+                # 起止坐标：只看位移标量无法判断"推到哪里了"。判分要求物体中心
+                # 落在槽位 5 cm 内，所以必须知道末位置。
+                metrics.setdefault(
+                    "object_start_positions",
+                    {name: [round(float(v), 4) for v in pos] for name, pos in self._objects_start.items()},
+                )
+                metrics.setdefault(
+                    "object_end_positions",
+                    {name: [round(float(v), 4) for v in pos] for name, pos in self._objects_end.items()},
+                )
         record = EpisodeRecord(
             episode_id=self._ep["episode_id"],
             suite=self.cfg.suite,
