@@ -41,6 +41,8 @@ CHUNK_END_SENTINEL = 1.0
 TRACK_SAMPLES = 30
 # 判定"物体真的动过"的位移门限（米）：低于它只算抖动/接触
 OBJECT_MOVED_THRESHOLD_M = 0.02
+# 抬升超过这个高度才算"真的被抓起"（推着走时高度基本不变）
+OBJECT_LIFT_THRESHOLD_M = 0.05
 
 
 def object_travel(
@@ -126,6 +128,7 @@ class BenchmarkRunner:
         # 物体位移（诊断物理抓取是否真的发生）
         self._objects_start: dict[str, list[float]] | None = None
         self._objects_end: dict[str, list[float]] | None = None
+        self._object_max_lift: dict[str, float] = {}
         # 夹爪分量采样（判断闭合指令有没有真的发出来）
         self._gripper_samples: list[float] = []
         # 动作跟踪样本（cmd vs achieved，判断 ee 动作语义）
@@ -222,7 +225,16 @@ class BenchmarkRunner:
             return
         if self._objects_start is None:
             self._objects_start = positions
+            self._object_max_lift = {name: 0.0 for name in positions}
         self._objects_end = positions
+        # 逐帧记录抬升峰值：物体被抓起又放下时，末位置看着没变，抬升能抓到过程
+        for name, pos in positions.items():
+            base = (self._objects_start or {}).get(name)
+            if base is None:
+                continue
+            lift = float(pos[2]) - float(base[2])
+            if lift > self._object_max_lift.get(name, 0.0):
+                self._object_max_lift[name] = lift
 
     def _publish_obs(self, obs: dict[str, Any]) -> None:
         from forge_msgs import Image, JointState
@@ -314,6 +326,7 @@ class BenchmarkRunner:
         self._ee_end = None
         self._objects_start = None
         self._objects_end = None
+        self._object_max_lift = {}
         self._gripper_samples = []
         self.awaiting_action = False
 
@@ -689,6 +702,22 @@ class BenchmarkRunner:
                 metrics.setdefault(
                     "objects_moved",
                     sorted(name for name, dist in travel.items() if dist >= OBJECT_MOVED_THRESHOLD_M),
+                )
+                # **区分"真抓取"与"推着走"**：水平位移大不代表抓起来了。
+                # 抬升 = 相对初始高度的最大增量（逐帧记录，掉下去过也算）。
+                lift = {
+                    name: self._object_max_lift.get(name, 0.0) for name in travel
+                }
+                metrics.setdefault("object_lift_m", lift)
+                metrics.setdefault("max_object_lift_m", max(lift.values()))
+                metrics.setdefault(
+                    "objects_lifted",
+                    sorted(
+                        name
+                        for name in travel
+                        if lift.get(name, 0.0) >= OBJECT_LIFT_THRESHOLD_M
+                        and travel[name] >= OBJECT_MOVED_THRESHOLD_M
+                    ),
                 )
         record = EpisodeRecord(
             episode_id=self._ep["episode_id"],
