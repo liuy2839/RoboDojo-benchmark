@@ -104,7 +104,7 @@ cd smoke && dora run dataflow_full.yaml
 | 症状 | 原因 |
 | --- | --- |
 | `VLM request failed … api.openai.com: Network is unreachable` | 策略节点用了 `run_policy.sh`（不设 VLM env） |
-| `PermissionError: /data2/.../rekep-runtime` | 缺 `REKEP_REF_RUNTIME` |
+| `PermissionError: <rekep-runtime>/…` | 缺 `REKEP_REF_RUNTIME` |
 | 逐步诊断日志全空 | `BENCH_DEBUG` 写到了策略节点（worker 由评测节点 spawn） |
 | 换任务仍跑旧计划 | `REKEP_PLAN_CACHE` 没清 |
 
