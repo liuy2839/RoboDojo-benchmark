@@ -11,7 +11,8 @@ import os
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_REPO = "/data1/liuyi/rr/robodojo-benchmark"
+# 仓库根按本文件位置推导，不要写死机器路径（换机器即失效）
+_REPO = os.path.dirname(_HERE)
 for _p in (_REPO, _HERE):
     if _p not in sys.path:
         sys.path.insert(0, _p)

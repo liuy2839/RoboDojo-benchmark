@@ -43,11 +43,14 @@ POLICY_KEYS = (
 ANCHOR = "REKEP_PLAN_SOURCE"
 # 策略节点必须用"会设置 VLM 环境"的启动脚本；写成 run_policy.sh
 # 会让客户端退回 https://api.openai.com，报 Network is unreachable。
-POLICY_LAUNCHER = "/data1/liuyi/rr/run_policy_vlm.sh"
+# 换机器时用 --policy-launcher 或同名环境变量覆盖。
+POLICY_LAUNCHER = os.environ.get("POLICY_LAUNCHER", "/data1/liuyi/rr/run_policy_vlm.sh")
 BENCH_LAUNCHER = "run_serve.sh"
 
 
-def _rewrite_policy_env(lines: list[str], values: dict[str, str]) -> list[str]:
+def _rewrite_policy_env(
+    lines: list[str], values: dict[str, str], launcher: str = POLICY_LAUNCHER
+) -> list[str]:
     """覆盖/插入策略节点 env；同时把启动脚本换成 VLM 版。"""
     out: list[str] = []
     seen: set[str] = set()
@@ -57,9 +60,9 @@ def _rewrite_policy_env(lines: list[str], values: dict[str, str]) -> list[str]:
             out.append(f"{match.group(1)}{match.group(2)}: {_yaml_value(values[match.group(2)])}")
             seen.add(match.group(2))
             continue
-        if re.match(r"^\s*path:\s*/data1/liuyi/rr/run_policy\.sh\s*$", line):
+        if re.match(r"^\s*path:.*run_policy\.sh\s*$", line):
             lead = line[: len(line) - len(line.lstrip())]
-            out.append(f"{lead}path: {POLICY_LAUNCHER}")
+            out.append(f"{lead}path: {launcher}")
             continue
         out.append(line)
 
@@ -115,7 +118,16 @@ def _inject_bench_env(lines: list[str], bench_debug: str) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="配置 dataflow 的策略/评测节点 env")
     parser.add_argument("path", help="dataflow.yaml（源文件，不是生成后的 full）")
-    parser.add_argument("--ref-runtime", default="/data1/liuyi/rr/rekep_ref_runtime")
+    parser.add_argument(
+        "--ref-runtime",
+        default=os.environ.get("REKEP_REF_RUNTIME", "/data1/liuyi/rr/rekep_ref_runtime"),
+        help="ReKep 参考实现目录（必须可写）；换机器时覆盖",
+    )
+    parser.add_argument(
+        "--policy-launcher",
+        default=POLICY_LAUNCHER,
+        help="策略节点启动脚本（必须会设置 VLM 环境）",
+    )
     parser.add_argument("--perception", default="scene_objects")
     parser.add_argument("--plan-source", default="vlm", choices=("vlm", "template"))
     parser.add_argument("--vlm-base-url", default="http://127.0.0.1:8010/v1")
@@ -153,7 +165,7 @@ def main() -> int:
     }
 
     lines = path.read_text(encoding="utf-8").splitlines()
-    lines = _rewrite_policy_env(lines, values)
+    lines = _rewrite_policy_env(lines, values, args.policy_launcher)
     lines = _inject_bench_env(lines, "1" if args.bench_debug else "0")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
