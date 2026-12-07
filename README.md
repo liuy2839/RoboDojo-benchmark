@@ -164,6 +164,28 @@ TMPDIR=<用户可写目录> \
 两节点闭环见 [dataflow.example.yaml](dataflow.example.yaml)；真正生效的拓扑在 Skill
 Bundle 的 `profiles/<p>/dataflow.yaml`（`path` 换成 `${FORGE_RUNTIME_BIN}/<entrypoint>`）。
 
+### 三节点闭环（gateway + 评测 + 策略）怎么生成
+
+接真实策略节点时，`dataflow` 里有 13 个强耦合的 `REKEP_*` 键，**不要手改 YAML**——用
+[deploy/](deploy/README.md) 里的三个脚本，顺序是：
+
+```bash
+python deploy/configure_policy_node.py smoke/dataflow.yaml \
+    --vlm-base-url http://127.0.0.1:8010/v1 --vlm-model qwen3-vl-4b --plan-source vlm
+python deploy/make_full_dataflow.py smoke
+python deploy/verify_env.py smoke/dataflow_full.yaml --expect-no-cache
+cd smoke && dora run dataflow_full.yaml
+```
+
+这四个症状都来自"env 写错节点/漏键"，`verify_env.py` 会直接挡下来：
+
+| 症状 | 原因 |
+| --- | --- |
+| `VLM request failed … api.openai.com: Network is unreachable` | 策略节点用了 `run_policy.sh`（不设 VLM env） |
+| `PermissionError: /data2/.../rekep-runtime` | 缺 `REKEP_REF_RUNTIME` |
+| 逐步诊断日志全空 | `BENCH_DEBUG` 写到了策略节点（worker 由评测节点 spawn） |
+| 换任务仍跑旧计划 | `REKEP_PLAN_CACHE` 没清 |
+
 ## 与旧范式（`PhyAgentOS-Repo`）的差异
 
 | 维度 | 旧仓 | 本仓 |
